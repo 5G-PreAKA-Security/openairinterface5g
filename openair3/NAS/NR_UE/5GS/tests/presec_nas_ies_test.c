@@ -16,6 +16,8 @@
 #include "NR_NAS_defs.h"
 #include "PreSecIEs.h"
 #include "presec_vectors.h"
+#include "nr_nas_msg.h"
+#include "openair3/UICC/usim_interface.h"
 
 configmodule_interface_t *uniqCfg = NULL;
 
@@ -169,6 +171,63 @@ static void test_authreq_scan(void)
   CHECK("AuthReq wrong message type rejected", presec_nas_scan_authreq(buf, sizeof(PV_m1_full), &r) != 0);
 }
 
+/* the real OAI generateRegistrationRequest() with the presec NAS state (T6) */
+static int find_tlve(const uint8_t *b, size_t n, uint8_t iei, size_t vlen, const uint8_t **v)
+{
+  for (size_t i = 0; i + 3 <= n; i++)
+    if (b[i] == iei && b[i + 1] == (vlen >> 8) && b[i + 2] == (vlen & 0xff) && i + 3 + vlen <= n) {
+      *v = b + i + 3;
+      return 1;
+    }
+  return 0;
+}
+
+static void test_generate_regreq(void)
+{
+  static nr_ue_nas_t nas;
+  uicc_t uicc = {0};
+  as_nas_info_t std = {0}, m0 = {0}, inner = {0};
+  const uint8_t *v;
+  uint8_t th1[32];
+
+  uicc.imsiStr = "999700000000001";
+  uicc.nmc_size = 2;
+  uicc.routing_indicatorStr = "0000";
+  uicc.protection_scheme = 0;
+  memset(&nas, 0, sizeof(nas));
+  nas.uicc = &uicc;
+
+  /* presec OFF: standard bytes, no presec IEs */
+  generateRegistrationRequest(&std, &nas, false);
+  CHECK("gen RegReq presec off: encoded", std.nas_data && std.length > 0);
+  CHECK("gen RegReq presec off: no 0x7C/0x7E", !find_tlve(std.nas_data, std.length, 0x7C, 32, &v) && !find_tlve(std.nas_data, std.length, 0x7E, 32, &v));
+
+  /* presec ON: TH0 handed over by RRC */
+  presec_ue_nas_start(&nas.presec, PV_th0, PV_TAC, PV_pk_amf_sig);
+  generateRegistrationRequest(&m0, &nas, false);
+  CHECK("gen RegReq presec on: +89 B over standard", m0.nas_data && m0.length == std.length + 89);
+  CHECK("gen RegReq presec on: standard part unchanged", m0.nas_data && memcmp(m0.nas_data, std.nas_data, std.length) == 0);
+  CHECK("gen RegReq presec on: 0x7C = pk_ue_eph_nas",
+        find_tlve(m0.nas_data + std.length, 89, 0x7C, 32, &v) && memcmp(v, nas.presec.pk_ue, 32) == 0);
+  CHECK("gen RegReq presec on: 0x7D = nonce_ue_nas",
+        find_tlve(m0.nas_data + std.length, 89, 0x7D, 16, &v) && memcmp(v, nas.presec.nonce_ue, 16) == 0);
+  CHECK("gen RegReq presec on: 0x7E = TH0", find_tlve(m0.nas_data + std.length, 89, 0x7E, 32, &v) && memcmp(v, PV_th0, 32) == 0);
+  CHECK("gen RegReq presec on: TH1 = H(enc(M0, TH0)) over the sent bytes",
+        nas.presec.stage == PRESEC_UE_NAS_M0_SENT && presec_th_next(m0.nas_data, m0.length, PV_th0, th1) == 0
+            && memcmp(th1, nas.presec.th, 32) == 0);
+
+  /* the Registration Request inside SMC Complete: no presec IEs (option A) */
+  generateRegistrationRequest(&inner, &nas, true);
+  CHECK("gen RegReq in SMC Complete: no presec IEs",
+        inner.nas_data && !find_tlve(inner.nas_data, inner.length, 0x7C, 32, &v) && !find_tlve(inner.nas_data, inner.length, 0x7E, 32, &v)
+            && nas.presec.stage == PRESEC_UE_NAS_M0_SENT);
+
+  free(std.nas_data);
+  free(m0.nas_data);
+  free(inner.nas_data);
+  presec_ue_nas_erase(&nas.presec);
+}
+
 int main(void)
 {
   logInit();
@@ -176,6 +235,7 @@ int main(void)
   test_regreq();
   test_authresp();
   test_authreq_scan();
+  test_generate_regreq();
   printf("%d/%d checks passed\n", checks - failures, checks);
   return failures == 0 ? 0 : 1;
 }

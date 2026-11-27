@@ -111,6 +111,95 @@ int main(void)
   rv[4] = (uint8_t)id;
   CHECK("ue_rrc_id from bits", presec_ue_rrc_id_from_bits(rv) == PV_UE_RRC_ID);
 
+
+  /* ---------------- NAS (4.7, 4.11, 4.13, 4.14) ---------------- */
+  {
+    presec_ue_nas_t ns;
+    uint8_t tag2[PRESEC_TAG_LEN];
+    const size_t m1_len = sizeof(PV_m1); /* M1_full minus the 0x7F IE */
+
+    presec_ue_nas_start(&ns, PV_th0, PV_TAC, PV_pk_amf_sig);
+    CHECK("nas: AuthReq before M0 rejected",
+          presec_ue_nas_authreq(&ns, PV_m1_full, m1_len, PV_pk_amf_eph_nas, PV_nonce_amf_nas, PV_sig_amf_nas, &why)
+              != 0);
+    CHECK("nas: m0 keys", presec_ue_nas_m0_keys(&ns, PV_sk_ue_eph_nas, PV_nonce_ue_nas) == 0);
+    CHECK("nas: pk_ue_eph_nas == vector", memcmp(ns.pk_ue, PV_pk_ue_eph_nas, 32) == 0);
+    CHECK("nas: TH1 from M0 == vector", presec_ue_nas_m0_sent(&ns, PV_m0, sizeof(PV_m0)) == 0 && memcmp(ns.th, PV_th1, 32) == 0);
+
+    /* negative AuthReq cases on a copy of the state */
+    {
+      presec_ue_nas_t c = ns;
+      uint8_t sigbad[64];
+      memcpy(sigbad, PV_sig_amf_nas, 64);
+      sigbad[10] ^= 1;
+      CHECK("nas: AuthReq bad signature rejected",
+            presec_ue_nas_authreq(&c, PV_m1_full, m1_len, PV_pk_amf_eph_nas, PV_nonce_amf_nas, sigbad, &why) != 0);
+      c = ns;
+      memcpy(c.pk_amf_sig, PV_pk_gnb_sig, 32); /* key store holds another key */
+      CHECK("nas: AuthReq signed by gNB key rejected",
+            presec_ue_nas_authreq(&c, PV_m1_full, m1_len, PV_pk_amf_eph_nas, PV_nonce_amf_nas, PV_sig_amf_nas, &why)
+                != 0);
+      c = ns;
+      memcpy(nas, PV_m1_full, m1_len);
+      nas[8] ^= 1; /* tampered RAND */
+      CHECK("nas: AuthReq tampered M1 rejected",
+            presec_ue_nas_authreq(&c, nas, m1_len, PV_pk_amf_eph_nas, PV_nonce_amf_nas, PV_sig_amf_nas, &why) != 0);
+      c = ns;
+      CHECK("nas: AuthReq other AMF eph key rejected",
+            presec_ue_nas_authreq(&c, PV_m1_full, m1_len, PV_pk_ue_eph_nas, PV_nonce_amf_nas, PV_sig_amf_nas, &why)
+                != 0);
+      presec_cleanse(&c, sizeof(c));
+    }
+
+    CHECK("nas: AuthReq valid",
+          presec_ue_nas_authreq(&ns, PV_m1_full, m1_len, PV_pk_amf_eph_nas, PV_nonce_amf_nas, PV_sig_amf_nas, &why)
+              == 0);
+    CHECK("nas: TH2 == vector", memcmp(ns.th, PV_th2, 32) == 0);
+    CHECK("nas: KpreNAS == vector", memcmp(ns.kprenas, PV_kprenas, 32) == 0);
+    {
+      static const uint8_t zero[32];
+      CHECK("nas: sk_ue_eph_nas erased", memcmp(ns.sk_ue, zero, 32) == 0);
+    }
+    CHECK("nas: AuthReq replay rejected (stage)",
+          presec_ue_nas_authreq(&ns, PV_m1_full, m1_len, PV_pk_amf_eph_nas, PV_nonce_amf_nas, PV_sig_amf_nas, &why)
+              != 0);
+    CHECK("nas: AuthTag_UE_2 == vector",
+          presec_ue_nas_authresp(&ns, PV_m2, sizeof(PV_m2), tag2) == 0 && memcmp(tag2, PV_auth_tag_ue_2, 16) == 0
+              && memcmp(ns.th, PV_th3, 32) == 0);
+    CHECK("nas: Registration Accept before SMC rejected", presec_ue_nas_reg_accept(&ns, PV_m5, sizeof(PV_m5), PV_kseaf) != 0);
+    CHECK("nas: TH4 == vector", presec_ue_nas_smc(&ns, PV_m3, sizeof(PV_m3)) == 0 && memcmp(ns.th, PV_th4, 32) == 0);
+    CHECK("nas: TH5 == vector", presec_ue_nas_smc_complete(&ns, PV_m4, sizeof(PV_m4)) == 0 && memcmp(ns.th, PV_th5, 32) == 0);
+    CHECK("nas: TH6 + CK_NAS_0 == vector",
+          presec_ue_nas_reg_accept(&ns, PV_m5, sizeof(PV_m5), PV_kseaf) == 0 && memcmp(ns.th, PV_th6, 32) == 0
+              && memcmp(ns.ck_nas0, PV_ck_nas_0, 32) == 0 && ns.stage == PRESEC_UE_NAS_DONE);
+    CHECK("nas: CK_NAS_0 fingerprint == vector", strcmp(ns.ck_fp, PV_ck_nas_0_fp) == 0);
+    {
+      static const uint8_t zero[32];
+      CHECK("nas: KpreNAS erased after CK_NAS_0", memcmp(ns.kprenas, zero, 32) == 0);
+    }
+    presec_ue_nas_erase(&ns);
+    CHECK("nas: erase -> OFF", ns.stage == PRESEC_UE_NAS_OFF);
+
+    /* fail closed: after a failure every presec step is refused until the next start() */
+    presec_ue_nas_start(&ns, PV_th0, PV_TAC, PV_pk_amf_sig);
+    presec_ue_nas_m0_keys(&ns, PV_sk_ue_eph_nas, PV_nonce_ue_nas);
+    presec_ue_nas_m0_sent(&ns, PV_m0, sizeof(PV_m0));
+    presec_ue_nas_fail(&ns);
+    CHECK("nas: after fail, valid AuthReq still refused (no fallback)",
+          ns.stage == PRESEC_UE_NAS_FAILED
+              && presec_ue_nas_authreq(&ns, PV_m1_full, m1_len, PV_pk_amf_eph_nas, PV_nonce_amf_nas, PV_sig_amf_nas, &why) != 0
+              && ns.stage == PRESEC_UE_NAS_FAILED);
+    CHECK("nas: after fail, SMC refused", presec_ue_nas_smc(&ns, PV_m3, sizeof(PV_m3)) != 0);
+    presec_ue_nas_start(&ns, PV_th0, PV_TAC, PV_pk_amf_sig);
+    CHECK("nas: start() after fail resets", ns.stage == PRESEC_UE_NAS_STARTED);
+    presec_ue_nas_erase(&ns);
+
+    /* random keys path */
+    presec_ue_nas_start(&ns, PV_th0, PV_TAC, PV_pk_amf_sig);
+    CHECK("nas: random keys", presec_ue_nas_m0_keys(&ns, NULL, NULL) == 0 && memcmp(ns.pk_ue, PV_pk_ue_eph_nas, 32) != 0);
+    presec_ue_nas_erase(&ns);
+  }
+
   printf("%d/%d checks passed\n", checks - failures, checks);
   (void)why;
   return failures == 0 ? 0 : 1;

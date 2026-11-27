@@ -2386,6 +2386,17 @@ static void rrc_ue_generate_RRCSetupComplete(NR_UE_RRC_INST_t *rrc, const uint8_
      * In paging-triggered service resumption (TS 24.501 service request procedure), the Service Request NAS PDU
      * is therefore carried here as the initial NAS message in RRCSetupComplete. */
     nr_ue_nas_t *nas = get_ue_nas_info(rrc->ue_id);
+    /* presec 4.5: hand TH0 (and TAC, pk_AMF_sig) to NAS before M0 is built, so M0 is final before TH1 */
+    if (presec_ue_enabled()) {
+      if (!rrc->presec.kpreas_valid || (rrc->pending_initial_nas.nas_data && rrc->pending_initial_nas.length > 0)) {
+        RRCLOG_E("PRESEC PENDING_NAS_UNSUPPORTED / no verified RRCSetup: RRCSetupComplete not sent\n");
+        presec_ue_nas_fail(&nas->presec);
+        return;
+      }
+      presec_ue_nas_start(&nas->presec, rrc->presec.keys.th0, rrc->presec.cell.tac, presec_ue_cfg()->pk_amf_sig);
+    } else {
+      presec_ue_nas_erase(&nas->presec);
+    }
     if (rrc->pending_initial_nas.nas_data && rrc->pending_initial_nas.length > 0) {
       /* Deferred NAS PDU is placed in dedicatedNAS-Message (TS 38.331 §5.3.3.4). It is the initial NAS message that
        * starts CM-IDLE to CM-CONNECTED transition (TS 33.501 §6.8.1.2.1, TS 24.501). */

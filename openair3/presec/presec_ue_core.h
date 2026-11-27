@@ -87,6 +87,65 @@ size_t presec_ue_ul_info_ext(const uint8_t kpreas[PRESEC_KEY_LEN],
 /* 39-bit randomValue as sent in RRCSetupRequest (5 bytes, 1 unused bit at the end). */
 uint64_t presec_ue_rrc_id_from_bits(const uint8_t buf[5]);
 
+/* ---------------- UE NAS (spec 4.7, 4.11, 4.13, 4.14) ---------------- */
+
+/* Stages of the presec NAS bootstrap; each step requires the previous one. */
+typedef enum {
+  PRESEC_UE_NAS_OFF = 0, /* presec not active for this registration */
+  PRESEC_UE_NAS_STARTED, /* TH0 handed over by RRC */
+  PRESEC_UE_NAS_M0_KEYS, /* eph NAS key pair + nonce created, RegReq IEs ready */
+  PRESEC_UE_NAS_M0_SENT, /* M0 encoded: TH1 */
+  PRESEC_UE_NAS_AUTH_OK, /* AuthReq signature verified: TH2, KpreNAS */
+  PRESEC_UE_NAS_M2_SENT, /* AuthResp tag: TH3 */
+  PRESEC_UE_NAS_M3, /* SecurityModeCommand: TH4 */
+  PRESEC_UE_NAS_M4, /* SecurityModeComplete: TH5 */
+  PRESEC_UE_NAS_DONE, /* RegistrationAccept: TH6, CK_NAS_0; KpreNAS erased */
+  PRESEC_UE_NAS_FAILED, /* a presec check failed: secrets erased, every later presec step is refused
+                           (no fallback to standard) until the next RRC hand-off */
+} presec_ue_nas_stage_t;
+
+typedef struct {
+  presec_ue_nas_stage_t stage;
+  uint32_t tac; /* serving cell TAC (AKA_Binding) */
+  uint8_t pk_amf_sig[PRESEC_SIG_PK_LEN]; /* from the key store */
+  uint8_t th0[PRESEC_HASH_LEN];
+  uint8_t sk_ue[PRESEC_ECDH_SK_LEN], pk_ue[PRESEC_ECDH_PK_LEN], nonce_ue[PRESEC_NONCE_LEN];
+  uint8_t pk_amf[PRESEC_ECDH_PK_LEN], nonce_amf[PRESEC_NONCE_LEN];
+  uint8_t kprenas[PRESEC_KEY_LEN];
+  uint8_t th[PRESEC_HASH_LEN]; /* latest TH_i */
+  uint8_t ck_nas0[PRESEC_KEY_LEN]; /* memory only, never sent */
+  char ck_fp[PRESEC_FP_HEX_LEN + 1];
+} presec_ue_nas_t;
+
+/* RRC -> NAS hand-off: reset the state and store TH0, the TAC and pk_AMF_sig. */
+void presec_ue_nas_start(presec_ue_nas_t *s,
+                         const uint8_t th0[PRESEC_HASH_LEN],
+                         uint32_t tac,
+                         const uint8_t pk_amf_sig[PRESEC_SIG_PK_LEN]);
+/* 4.7: create (sk, pk)_ue_eph_nas and nonce_ue_nas. sk/nonce non-NULL = given values (tests). */
+int presec_ue_nas_m0_keys(presec_ue_nas_t *s, const uint8_t *sk, const uint8_t *nonce);
+/* 4.5: TH1 = H(enc(M0_bytes, TH0)) over the encoded Registration Request. */
+int presec_ue_nas_m0_sent(presec_ue_nas_t *s, const uint8_t *m0, size_t m0_len);
+/* 4.11: TH2 over M1_bytes, verify Sig_AMF_NAS, DH_NAS, KpreNAS; erase sk_ue_eph_nas. Returns 0 if OK. */
+int presec_ue_nas_authreq(presec_ue_nas_t *s,
+                          const uint8_t *m1,
+                          size_t m1_len,
+                          const uint8_t pk_amf[PRESEC_ECDH_PK_LEN],
+                          const uint8_t nonce_amf[PRESEC_NONCE_LEN],
+                          const uint8_t sig[PRESEC_SIG_LEN],
+                          const char **why);
+/* 4.11: TH3 over M2_bytes (AuthResp without the tag IE), AuthTag_UE_2 = MAC(KpreNAS, TH3). */
+int presec_ue_nas_authresp(presec_ue_nas_t *s, const uint8_t *m2, size_t m2_len, uint8_t tag[PRESEC_TAG_LEN]);
+/* 4.13: TH4 (expect M2_SENT, M3 = plain SMC) and TH5 (expect M3, M4 = plain SMC Complete). */
+int presec_ue_nas_smc(presec_ue_nas_t *s, const uint8_t *m3, size_t m3_len);
+int presec_ue_nas_smc_complete(presec_ue_nas_t *s, const uint8_t *m4, size_t m4_len);
+/* 4.13/4.14: TH6 over M5 (plain RegistrationAccept), CK_NAS_0 from K_SEAF and TAC; erase KpreNAS. */
+int presec_ue_nas_reg_accept(presec_ue_nas_t *s, const uint8_t *m5, size_t m5_len, const uint8_t kseaf[PRESEC_KEY_LEN]);
+/* erase all secrets and go to OFF (presec not used for this registration) */
+void presec_ue_nas_erase(presec_ue_nas_t *s);
+/* erase all secrets and go to FAILED (fail closed) */
+void presec_ue_nas_fail(presec_ue_nas_t *s);
+
 #ifdef __cplusplus
 }
 #endif

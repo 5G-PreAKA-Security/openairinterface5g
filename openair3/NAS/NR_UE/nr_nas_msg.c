@@ -970,6 +970,32 @@ void generateRegistrationRequest(as_nas_info_t *initialNasMsg, nr_ue_nas_t *nas,
     size_nct += sizeof(cap->length) + sizeof(cap->iei) + cap->length;
   }
 
+  /* presec (V13) 4.7: only the plain initial Registration Request of the SUCI path carries the presec IEs.
+     full_mm was copied above, so the Registration Request re-sent in SMC Complete has none (PLAN D6, option A). */
+  if (!is_security_mode && nas->presec.stage != PRESEC_UE_NAS_OFF && nas->presec.stage != PRESEC_UE_NAS_STARTED) {
+    /* a second plain Registration Request in the same presec connection (or after a presec failure) */
+    LOG_E(NAS, "PRESEC REGREQ_FAIL presec state %d: no fresh RRC hand-off, Registration Request not sent\n", nas->presec.stage);
+    presec_ue_nas_fail(&nas->presec);
+    return;
+  }
+  if (!is_security_mode && nas->presec.stage == PRESEC_UE_NAS_STARTED) {
+    if (has_security_context || nas->guti) {
+      LOG_E(NAS, "PRESEC REGREQ_FAIL GUTI / existing NAS security context path is out of scope\n");
+      presec_ue_nas_fail(&nas->presec);
+      return;
+    }
+    if (presec_ue_nas_m0_keys(&nas->presec, NULL, NULL) != 0) {
+      LOG_E(NAS, "PRESEC REGREQ_FAIL crypto failure (NAS ephemeral key)\n");
+      return;
+    }
+    rr->presencemask |= REGISTRATION_REQUEST_PRESEC_UE_NAS_PUBLIC_KEY_PRESENT | REGISTRATION_REQUEST_PRESEC_UE_NAS_NONCE_PRESENT
+                        | REGISTRATION_REQUEST_PRESEC_TH0_PRESENT;
+    memcpy(rr->presec_ue_nas_public_key, nas->presec.pk_ue, sizeof(rr->presec_ue_nas_public_key));
+    memcpy(rr->presec_ue_nas_nonce, nas->presec.nonce_ue, sizeof(rr->presec_ue_nas_nonce));
+    memcpy(rr->presec_th0, nas->presec.th0, sizeof(rr->presec_th0));
+    size += 3 * PRESEC_NAS_TLVE_HDR_LEN + PRESEC_ECDH_PK_LEN + PRESEC_NONCE_LEN + PRESEC_HASH_LEN;
+  }
+
   if (is_security_mode) {
     /* Encode both cleartext IEs and non-cleartext IEs Registration Request message in Security Mode Complete.
        The UE includes the full Registration Request in the NAS container IE
@@ -982,6 +1008,19 @@ void generateRegistrationRequest(as_nas_info_t *initialNasMsg, nr_ue_nas_t *nas,
     LOG_D(NAS, "Plain Initial NAS Message: Registration Request\n");
     initialNasMsg->nas_data = malloc_or_fail(size * sizeof(*initialNasMsg->nas_data));
     initialNasMsg->length = mm_msg_encode(&sp.plain, initialNasMsg->nas_data, size);
+    /* presec 4.5: TH1 over exactly these bytes (M0 = dedicatedNAS-Message) */
+    if (nas->presec.stage == PRESEC_UE_NAS_M0_KEYS) {
+      const int len = (int)initialNasMsg->length;
+      if (len <= 0 || presec_ue_nas_m0_sent(&nas->presec, initialNasMsg->nas_data, len) != 0) {
+        LOG_E(NAS, "PRESEC REGREQ_FAIL encoding / TH1\n");
+        presec_ue_nas_fail(&nas->presec);
+        free(initialNasMsg->nas_data);
+        initialNasMsg->nas_data = NULL;
+        initialNasMsg->length = 0;
+        return;
+      }
+      LOG_A(NAS, "PRESEC REGREQ_IES OK (M0 %d B: pk_ue_eph_nas, nonce_ue_nas, TH0; TH1 computed)\n", len);
+    }
   } else {
     /* If the UE has a valid current 5G NAS security context, then it includes the entire 5GMM NAS Registration Request
        (with both cleartext and non-cleartext IEs) in the NAS message container IE. The value of the NAS message container IE is
@@ -1252,6 +1291,27 @@ static void generateAuthenticationResp(nr_ue_nas_t *nas, as_nas_info_t *initialN
   initialNasMsg->nas_data = malloc_or_fail(size * sizeof(*initialNasMsg->nas_data));
 
   initialNasMsg->length = mm_msg_encode(&plain, initialNasMsg->nas_data, size);
+
+  /* presec 4.11: AuthTag_UE_2 = MAC(KpreNAS, TH3), TH3 over M2 = this PDU without the tag; tag IE last */
+  if (nas->presec.stage == PRESEC_UE_NAS_AUTH_OK) {
+    const int m2_len = (int)initialNasMsg->length;
+    if (m2_len <= 0 || presec_ue_nas_authresp(&nas->presec, initialNasMsg->nas_data, m2_len, mm_msg->presec_auth_tag) != 0) {
+      LOG_E(NAS, "PRESEC AUTHRESP_TAG_FAIL: Authentication Response not sent\n");
+      presec_ue_nas_fail(&nas->presec);
+      free(initialNasMsg->nas_data);
+      initialNasMsg->nas_data = NULL;
+      initialNasMsg->length = 0;
+      free(res.value);
+      return;
+    }
+    mm_msg->presec_auth_tag_present = true;
+    size += PRESEC_NAS_TLVE_HDR_LEN + PRESEC_TAG_LEN;
+    free(initialNasMsg->nas_data);
+    initialNasMsg->nas_data = malloc_or_fail(size * sizeof(*initialNasMsg->nas_data));
+    initialNasMsg->length = mm_msg_encode(&plain, initialNasMsg->nas_data, size);
+    AssertFatal((int)initialNasMsg->length == m2_len + PRESEC_NAS_TLVE_HDR_LEN + PRESEC_TAG_LEN, "PRESEC AUTHRESP_TAG_FAIL encoding\n");
+    LOG_A(NAS, "PRESEC AUTHRESP_TAG OK (M2 %d B + tag IE)\n", m2_len);
+  }
   // Free res value after encode
   free(res.value);
 }
@@ -1277,6 +1337,28 @@ static void generateAuthenticationFailure(as_nas_info_t *initialNasMsg, cause_id
 static void handle_fgmm_authentication_request(nr_ue_nas_t *nas, as_nas_info_t *initialNasMsg, byte_array_t *buffer)
 {
   LOG_D(NAS, "Received NAS Authentication Request\n");
+
+  /* presec 4.11: verify Sig_AMF_NAS before the standard 5G-AKA processing; fail closed (drop, no response) */
+  if (nas->presec.stage != PRESEC_UE_NAS_OFF) {
+    presec_nas_authreq_t pa;
+    const char *why = "";
+    int ok = 0;
+    if (presec_nas_scan_authreq(buffer->buf, buffer->len, &pa) != 0)
+      why = "malformed presec IEs";
+    else if (!pa.has_mode || !pa.has_pk || !pa.has_nonce || !pa.has_sig)
+      why = "missing presec IEs (AMF not presec-capable?)";
+    else if (pa.mode != PRESEC_NAS_MODE_BOOTSTRAP)
+      why = "unsupported presec mode";
+    else
+      ok = presec_ue_nas_authreq(&nas->presec, buffer->buf, pa.m1_len, pa.pk, pa.nonce, pa.sig, &why) == 0;
+    if (!ok) {
+      LOG_E(NAS, "PRESEC AUTHREQ_SIG_FAIL %s: Authentication Request dropped\n", why);
+      presec_ue_nas_fail(&nas->presec);
+      return;
+    }
+    LOG_A(NAS, "PRESEC AUTHREQ_SIG OK (TH2, KpreNAS derived, sk_ue_eph_nas erased)\n");
+  }
+
   fgs_authentication_request_t msg = {0};
   int size = 0;
   int decoded = 0;
@@ -1387,6 +1469,16 @@ static void generateSecurityModeComplete(nr_ue_nas_t *nas, as_nas_info_t *initia
 
   if (rr.nas_data) {
     free(rr.nas_data);
+  }
+
+  /* presec 4.13: TH5 over the plain SecurityModeComplete (before ciphering) */
+  if (nas->presec.stage == PRESEC_UE_NAS_M3
+      && presec_ue_nas_smc_complete(&nas->presec,
+                                    initialNasMsg->nas_data + security_header_len,
+                                    initialNasMsg->length - security_header_len)
+             != 0) {
+    LOG_E(NAS, "PRESEC TH5_FAIL\n");
+    presec_ue_nas_fail(&nas->presec);
   }
 
   /* ciphering */
@@ -1570,6 +1662,16 @@ static void handle_security_mode_command(nr_ue_nas_t *nas, as_nas_info_t *initia
     /* Signal rejection */
     generateSecurityModeReject(nas, initialNasMsg, Security_mode_rejected_unspecified);
     return;
+  }
+
+  /* presec 4.13: TH4 over the plain SecurityModeCommand (integrity checked above, not ciphered) */
+  if (nas->presec.stage != PRESEC_UE_NAS_OFF) {
+    if (pdu_length <= 7 || presec_ue_nas_smc(&nas->presec, pdu + 7, pdu_length - 7) != 0) {
+      LOG_E(NAS, "PRESEC TH4_FAIL Security Mode Command out of sequence: rejected\n");
+      presec_ue_nas_fail(&nas->presec);
+      generateSecurityModeReject(nas, initialNasMsg, Security_mode_rejected_unspecified);
+      return;
+    }
   }
 
   nas_itti_kgnb_refresh_req(nas->UE_id, nas->security.kgnb);
@@ -2429,6 +2531,17 @@ static void process_guti(Guti5GSMobileIdentity_t *guti, nr_ue_nas_t *nas)
 
 static void handle_registration_accept(nr_ue_nas_t *nas, const uint8_t *pdu_buffer, uint32_t msg_length)
 {
+  /* presec 4.13/4.14: TH6 over the plain (deciphered) RegistrationAccept, CK_NAS_0; fail closed (drop) */
+  if (nas->presec.stage != PRESEC_UE_NAS_OFF) {
+    if (msg_length <= 7 || pdu_buffer[1] != INTEGRITY_PROTECTED_AND_CIPHERED
+        || presec_ue_nas_reg_accept(&nas->presec, pdu_buffer + 7, msg_length - 7, nas->security.kseaf) != 0) {
+      LOG_E(NAS, "PRESEC CK_NAS_0_FAIL Registration Accept out of sequence or not protected: dropped\n");
+      presec_ue_nas_fail(&nas->presec);
+      return;
+    }
+    LOG_A(NAS, "PRESEC CK_NAS_0_FP %s\n", nas->presec.ck_fp);
+  }
+
   registration_accept_msg msg = {0};
   fgs_nas_message_security_header_t sp_header = {0};
   const uint8_t *end = pdu_buffer + msg_length;

@@ -165,3 +165,147 @@ uint64_t presec_ue_rrc_id_from_bits(const uint8_t buf[5])
     v = (v << 8) | buf[i];
   return v >> 1;
 }
+
+/* ---------------- UE NAS ---------------- */
+
+void presec_ue_nas_erase(presec_ue_nas_t *s)
+{
+  presec_cleanse(s, sizeof(*s));
+  s->stage = PRESEC_UE_NAS_OFF;
+}
+
+void presec_ue_nas_fail(presec_ue_nas_t *s)
+{
+  presec_cleanse(s, sizeof(*s));
+  s->stage = PRESEC_UE_NAS_FAILED;
+}
+
+void presec_ue_nas_start(presec_ue_nas_t *s,
+                         const uint8_t th0[PRESEC_HASH_LEN],
+                         uint32_t tac,
+                         const uint8_t pk_amf_sig[PRESEC_SIG_PK_LEN])
+{
+  presec_ue_nas_erase(s);
+  memcpy(s->th0, th0, PRESEC_HASH_LEN);
+  memcpy(s->pk_amf_sig, pk_amf_sig, PRESEC_SIG_PK_LEN);
+  s->tac = tac;
+  s->stage = PRESEC_UE_NAS_STARTED;
+}
+
+int presec_ue_nas_m0_keys(presec_ue_nas_t *s, const uint8_t *sk, const uint8_t *nonce)
+{
+  int rc;
+  if (s->stage != PRESEC_UE_NAS_STARTED)
+    return -1;
+  if (sk) {
+    memcpy(s->sk_ue, sk, PRESEC_ECDH_SK_LEN);
+    rc = presec_ecdh_pub_from_priv(s->sk_ue, s->pk_ue);
+  } else {
+    rc = presec_ecdh_keygen(s->sk_ue, s->pk_ue);
+  }
+  if (rc == 0) {
+    if (nonce)
+      memcpy(s->nonce_ue, nonce, PRESEC_NONCE_LEN);
+    else
+      rc = presec_random(s->nonce_ue, PRESEC_NONCE_LEN);
+  }
+  if (rc != 0) {
+    presec_ue_nas_fail(s);
+    return -1;
+  }
+  s->stage = PRESEC_UE_NAS_M0_KEYS;
+  return 0;
+}
+
+int presec_ue_nas_m0_sent(presec_ue_nas_t *s, const uint8_t *m0, size_t m0_len)
+{
+  if (s->stage != PRESEC_UE_NAS_M0_KEYS || presec_th_next(m0, m0_len, s->th0, s->th) != 0)
+    return -1;
+  s->stage = PRESEC_UE_NAS_M0_SENT;
+  return 0;
+}
+
+int presec_ue_nas_authreq(presec_ue_nas_t *s,
+                          const uint8_t *m1,
+                          size_t m1_len,
+                          const uint8_t pk_amf[PRESEC_ECDH_PK_LEN],
+                          const uint8_t nonce_amf[PRESEC_NONCE_LEN],
+                          const uint8_t sig[PRESEC_SIG_LEN],
+                          const char **why)
+{
+  uint8_t th2[PRESEC_HASH_LEN], dh[PRESEC_KEY_LEN];
+  int ok;
+  if (s->stage != PRESEC_UE_NAS_M0_SENT) {
+    *why = "unexpected Authentication Request (no presec Registration Request pending)";
+    return -1;
+  }
+  if (presec_th_next(m1, m1_len, s->th, th2) != 0) {
+    *why = "crypto failure";
+    return -1;
+  }
+  if (presec_authreq_verify(s->pk_amf_sig, s->pk_ue, s->nonce_ue, pk_amf, nonce_amf, th2, sig) != 1) {
+    *why = "Sig_AMF_NAS invalid";
+    return -1;
+  }
+  memcpy(s->pk_amf, pk_amf, PRESEC_ECDH_PK_LEN);
+  memcpy(s->nonce_amf, nonce_amf, PRESEC_NONCE_LEN);
+  ok = presec_ecdh(s->sk_ue, s->pk_amf, dh) == 0
+       && presec_kprenas(dh, s->th, s->pk_ue, s->nonce_ue, s->pk_amf, s->nonce_amf, s->kprenas) == 0;
+  presec_cleanse(dh, sizeof(dh));
+  presec_cleanse(s->sk_ue, sizeof(s->sk_ue)); /* single use (4.11) */
+  if (!ok) {
+    *why = "crypto failure (DH_NAS / KpreNAS)";
+    return -1;
+  }
+  memcpy(s->th, th2, PRESEC_HASH_LEN);
+  s->stage = PRESEC_UE_NAS_AUTH_OK;
+  return 0;
+}
+
+int presec_ue_nas_authresp(presec_ue_nas_t *s, const uint8_t *m2, size_t m2_len, uint8_t tag[PRESEC_TAG_LEN])
+{
+  uint8_t th3[PRESEC_HASH_LEN];
+  if (s->stage != PRESEC_UE_NAS_AUTH_OK || presec_th_next(m2, m2_len, s->th, th3) != 0
+      || presec_authresp_tag(s->kprenas, th3, tag) != 0)
+    return -1;
+  memcpy(s->th, th3, PRESEC_HASH_LEN);
+  s->stage = PRESEC_UE_NAS_M2_SENT;
+  return 0;
+}
+
+static int nas_next(presec_ue_nas_t *s, presec_ue_nas_stage_t expect, const uint8_t *m, size_t m_len)
+{
+  uint8_t th[PRESEC_HASH_LEN];
+  if (s->stage != expect || presec_th_next(m, m_len, s->th, th) != 0)
+    return -1;
+  memcpy(s->th, th, PRESEC_HASH_LEN);
+  s->stage = (presec_ue_nas_stage_t)(expect + 1);
+  return 0;
+}
+
+int presec_ue_nas_smc(presec_ue_nas_t *s, const uint8_t *m3, size_t m3_len)
+{
+  return nas_next(s, PRESEC_UE_NAS_M2_SENT, m3, m3_len);
+}
+
+int presec_ue_nas_smc_complete(presec_ue_nas_t *s, const uint8_t *m4, size_t m4_len)
+{
+  return nas_next(s, PRESEC_UE_NAS_M3, m4, m4_len);
+}
+
+int presec_ue_nas_reg_accept(presec_ue_nas_t *s, const uint8_t *m5, size_t m5_len, const uint8_t kseaf[PRESEC_KEY_LEN])
+{
+  uint8_t binding[PRESEC_KEY_LEN];
+  int ok;
+  if (nas_next(s, PRESEC_UE_NAS_M4, m5, m5_len) != 0)
+    return -1;
+  ok = presec_aka_binding(kseaf, s->tac, binding) == 0 && presec_ck_nas0(s->kprenas, binding, s->th, s->ck_nas0) == 0
+       && presec_fingerprint(s->ck_nas0, s->ck_fp) == 0;
+  presec_cleanse(binding, sizeof(binding));
+  presec_cleanse(s->kprenas, sizeof(s->kprenas)); /* 4.14: erase KpreNAS */
+  if (!ok) {
+    presec_ue_nas_fail(s);
+    return -1;
+  }
+  return 0; /* stage DONE (set by nas_next) */
+}

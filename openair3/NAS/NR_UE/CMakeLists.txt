@@ -19,5 +19,6 @@ target_link_libraries(nr_nas PUBLIC
     UTIL
     nr_ue_tun
 )
+target_link_libraries(nr_nas PRIVATE presec) # presec (V13), openair3/presec
 
 target_include_directories(nr_nas PUBLIC . 5GS/)
