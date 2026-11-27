@@ -101,7 +101,9 @@ int do_RRCSetupComplete(uint8_t *buffer,
                         bool is_rrc_connection_setup,
                         uint64_t fiveG_S_TMSI,
                         const int dedicatedInfoNASLength,
-                        const char *dedicatedInfoNAS);
+                        const char *dedicatedInfoNAS,
+                        const uint8_t *late_non_crit_ext,
+                        size_t late_non_crit_ext_len);
 
 int do_NR_HandoverPreparationInformation(const uint8_t *uecap_buf, int uecap_buf_size, uint8_t *buf, int buf_size);
 
@@ -131,7 +133,9 @@ byte_array_t do_NR_DLInformationTransfer(uint8_t Transaction_id, uint32_t pdu_le
 
 int do_NR_ULInformationTransfer(uint8_t **buffer,
                                 uint32_t pdu_length,
-                                uint8_t *pdu_buffer);
+                                uint8_t *pdu_buffer,
+                                const uint8_t *late_non_crit_ext,
+                                size_t late_non_crit_ext_len);
 
 int do_RRCReestablishmentRequest(uint8_t *buffer,
                                  NR_ReestablishmentCause_t cause,

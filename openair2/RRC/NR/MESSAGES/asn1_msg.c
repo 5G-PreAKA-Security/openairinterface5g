@@ -823,7 +823,9 @@ int do_RRCSetupComplete(uint8_t *buffer,
                         bool is_rrc_connection_setup,
                         uint64_t fiveG_s_tmsi,
                         const int dedicatedInfoNASLength,
-                        const char *dedicatedInfoNAS)
+                        const char *dedicatedInfoNAS,
+                        const uint8_t *late_non_crit_ext,
+                        size_t late_non_crit_ext_len)
 {
   NR_UL_DCCH_Message_t ul_dcch_msg = {0};
   ul_dcch_msg.message.present = NR_UL_DCCH_MessageType_PR_c1;
@@ -865,6 +867,10 @@ int do_RRCSetupComplete(uint8_t *buffer,
 
   memset(&ies->dedicatedNAS_Message,0,sizeof(OCTET_STRING_t));
   OCTET_STRING_fromBuf(&ies->dedicatedNAS_Message, dedicatedInfoNAS, dedicatedInfoNASLength);
+  /* presec (V13) 4.5: pk_ue_eph_rrc, nonce_ue_rrc, AuthTag_RRC_Complete; NULL = standard message */
+  if (late_non_crit_ext && late_non_crit_ext_len > 0)
+    ies->lateNonCriticalExtension =
+        OCTET_STRING_new_fromBuf(&asn_DEF_OCTET_STRING, (const char *)late_non_crit_ext, late_non_crit_ext_len);
   if ( LOG_DEBUGFLAG(DEBUG_ASN1) ) {
     xer_fprint(stdout, &asn_DEF_NR_UL_DCCH_Message, (void *)&ul_dcch_msg);
   }
@@ -997,7 +1003,11 @@ byte_array_t do_NR_DLInformationTransfer(uint8_t transaction_id, uint32_t pdu_le
   return msg;
 }
 
-int do_NR_ULInformationTransfer(uint8_t **buffer, uint32_t pdu_length, uint8_t *pdu_buffer)
+int do_NR_ULInformationTransfer(uint8_t **buffer,
+                                uint32_t pdu_length,
+                                uint8_t *pdu_buffer,
+                                const uint8_t *late_non_crit_ext,
+                                size_t late_non_crit_ext_len)
 {
     ssize_t encoded;
     NR_UL_DCCH_Message_t ul_dcch_msg;
@@ -1013,6 +1023,10 @@ int do_NR_ULInformationTransfer(uint8_t **buffer, uint32_t pdu_length, uint8_t *
     ulInformationTransfer->dedicatedNAS_Message->buf = pdu_buffer;
     ulInformationTransfer->dedicatedNAS_Message->size = pdu_length;
     ulInformationTransfer->lateNonCriticalExtension = NULL;
+    /* presec (V13) 4.10: rrc_mac before AS security; NULL = standard message */
+    if (late_non_crit_ext && late_non_crit_ext_len > 0)
+      ulInformationTransfer->lateNonCriticalExtension =
+          OCTET_STRING_new_fromBuf(&asn_DEF_OCTET_STRING, (const char *)late_non_crit_ext, late_non_crit_ext_len);
     encoded = uper_encode_to_new_buffer (&asn_DEF_NR_UL_DCCH_Message, NULL, (void *) &ul_dcch_msg, (void **) buffer);
     AssertFatal(encoded > 0,"ASN1 message encoding failed (%s, %ld)!\n",
                 "ULInformationTransfer",encoded);

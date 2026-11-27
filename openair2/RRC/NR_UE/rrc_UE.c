@@ -371,6 +371,91 @@ static void nr_decode_SI(NR_UE_RRC_SI_INFO *SI_info, NR_SystemInformation_t *si,
   }
 }
 
+/* ------------------------------------------------------------------ presec (V13) */
+
+/** @brief presec 4.2: verify Sig_sib of the cell before camping. Returns true to camp. */
+static bool presec_sib1_allows_camping(NR_UE_RRC_INST_t *rrc, const NR_SIB1_t *sib1, const plmn_id_t *plmn_id)
+{
+  presec_ue_rrc_t *p = &rrc->presec;
+  const presec_ue_config_t *cfg = presec_ue_cfg();
+  const NR_PLMN_IdentityInfo_t *info = sib1->cellAccessRelatedInfo.plmn_IdentityInfoList.list.array[0];
+  const uint8_t *ext = sib1->lateNonCriticalExtension ? sib1->lateNonCriticalExtension->buf : NULL;
+  size_t ext_len = sib1->lateNonCriticalExtension ? sib1->lateNonCriticalExtension->size : 0;
+  uint8_t plmn[PRESEC_W_PLMN];
+  presec_cell_t cell;
+  const char *why = "";
+
+  /* SIB1 repeats: reuse the last result while the cell and the extension are unchanged */
+  if (p->sib1_seen_valid && p->sib1_nci_seen == rrc->cell_identity && p->sib1_ext_seen_len == ext_len
+      && (ext_len == 0 || memcmp(p->sib1_ext_seen, ext, ext_len) == 0))
+    return p->sib1_seen_result;
+
+  bool ok = false;
+  const presec_ue_gnb_entry_t *gnb = NULL;
+  if (presec_plmn_bcd(plmn_id->mcc, plmn_id->mnc, plmn_id->mnc_digit_length, plmn) != 0) {
+    why = "invalid PLMN";
+  } else if (!info->trackingAreaCode) {
+    why = "SIB1 without TAC";
+  } else if (!(gnb = presec_ue_find_gnb(cfg->gnbs,
+                                        cfg->n_gnbs,
+                                        plmn,
+                                        BIT_STRING_to_uint32(info->trackingAreaCode),
+                                        rrc->cell_identity,
+                                        &cell))) {
+    why = "cell not in key store";
+  } else {
+    ok = presec_ue_sib1_check(gnb, ext, ext_len, &why) == 1;
+  }
+
+  p->sib1_seen_valid = true;
+  p->sib1_seen_result = ok;
+  p->sib1_nci_seen = rrc->cell_identity;
+  p->sib1_ext_seen_len = ext_len <= sizeof(p->sib1_ext_seen) ? ext_len : 0;
+  if (p->sib1_ext_seen_len)
+    memcpy(p->sib1_ext_seen, ext, p->sib1_ext_seen_len);
+  p->sib1_ok = ok;
+  p->gnb = ok ? gnb : NULL;
+  if (ok) {
+    p->cell = cell;
+    RRCLOG_I("PRESEC SIB1_SIG OK gnb_id=%u nci=0x%lx tac=%u\n", cell.gnb_id, cell.nci, cell.tac);
+  } else {
+    RRCLOG_E("PRESEC SIB1_SIG_FAIL %s (nci=0x%lx): not camping on this cell\n", why, rrc->cell_identity);
+  }
+  return ok;
+}
+
+/** @brief presec 4.5: verify Sig_gNB_rrc, derive KpreAS and TH0. Returns false to abort the RRC setup. */
+static bool presec_process_rrcsetup(NR_UE_RRC_INST_t *rrc, const NR_RRCSetup_t *rrcSetup)
+{
+  presec_ue_rrc_t *p = &rrc->presec;
+  const NR_RRCSetup_IEs_t *ies = rrcSetup->criticalExtensions.choice.rrcSetup;
+  const char *why = "";
+  uint8_t sk_ue[PRESEC_ECDH_SK_LEN], pk_ue[PRESEC_ECDH_PK_LEN], nonce_ue[PRESEC_NONCE_LEN];
+  bool ok = false;
+
+  presec_ue_rrc_erase(p);
+  p->as_active = false;
+  if (!p->sib1_ok || !p->gnb) {
+    why = "SIB1 not verified";
+  } else if (!p->ue_rrc_id_valid) {
+    why = "UNSUPPORTED_UE_ID (ng-5G-S-TMSI-Part1, GUTI path out of scope)";
+  } else if (presec_ecdh_keygen(sk_ue, pk_ue) != 0 || presec_random(nonce_ue, sizeof(nonce_ue)) != 0) {
+    why = "keygen/random failed";
+  } else {
+    const uint8_t *ext = ies->lateNonCriticalExtension ? ies->lateNonCriticalExtension->buf : NULL;
+    size_t ext_len = ies->lateNonCriticalExtension ? ies->lateNonCriticalExtension->size : 0;
+    ok = presec_ue_rrcsetup(p->gnb, rrc->rnti, p->ue_rrc_id, ext, ext_len, sk_ue, nonce_ue, &p->keys, &why) == 0;
+  }
+  presec_cleanse(sk_ue, sizeof(sk_ue));
+  if (!ok) {
+    RRCLOG_E("PRESEC RRCSETUP_SIG_FAIL %s: aborting RRC connection setup\n", why);
+    return false;
+  }
+  p->kpreas_valid = true;
+  RRCLOG_I("PRESEC RRCSETUP_SIG OK ue_rrc_id=0x%lx (KpreAS, TH0 derived)\n", p->ue_rrc_id);
+  return true;
+}
+
 static void nr_rrc_ue_prepare_RRCSetupRequest(NR_UE_RRC_INST_t *rrc)
 {
   RRCLOG_D("Generation of RRCSetupRequest\n");
@@ -388,6 +473,9 @@ static void nr_rrc_ue_prepare_RRCSetupRequest(NR_UE_RRC_INST_t *rrc)
 
   uint8_t buf[1024];
   int len = do_RRCSetupRequest(buf, sizeof(buf), rv, rrc->fiveG_S_TMSI);
+  /* presec: UE_RRC_ID = 39-bit randomValue (do_RRCSetupRequest uses rv[0..4], last bit unused) */
+  rrc->presec.ue_rrc_id_valid = rrc->fiveG_S_TMSI == UINT64_MAX;
+  rrc->presec.ue_rrc_id = presec_ue_rrc_id_from_bits(rv);
 
   nr_rlc_srb_recv_sdu(rrc->ue_id, 0, buf, len);
 }
@@ -499,6 +587,12 @@ static void nr_rrc_process_sib1(NR_UE_RRC_INST_t *rrc, NR_UE_RRC_SI_INFO *SI_inf
   /* Extract 36-bit NR Cell Identity */
   const NR_CellIdentity_t *ci = &sib1->cellAccessRelatedInfo.plmn_IdentityInfoList.list.array[0]->cellIdentity;
   rrc->cell_identity = BIT_STRING_to_uint64(ci);
+
+  /* presec 4.2: do not camp on a cell whose SIB1 signature does not verify (fail closed) */
+  if (presec_ue_enabled() && !presec_sib1_allows_camping(rrc, sib1, plmn_id)) {
+    ASN_STRUCT_FREE(asn_DEF_NR_SIB1, sib1); // not handed to MAC
+    return;
+  }
 
   nr_timer_start(&SI_info->sib1_timer);
   SI_info->sib1_validity = true;
@@ -1845,6 +1939,7 @@ NR_UE_RRC_INST_t* nr_rrc_init_ue(char* uecap_file, int instance_id, int num_ant_
   NR_UE_rrc_inst[instance_id] = calloc_or_fail(1, sizeof(NR_UE_RRC_INST_t));
   NR_UE_RRC_INST_t *rrc = NR_UE_rrc_inst[instance_id];
   rrc->ue_id = instance_id;
+  (void)presec_ue_cfg(); // presec: load config + key store at start-up (fails closed if invalid)
   // fill UE-NR-Capability @ UE-CapabilityRAT-Container here.
   rrc->selected_plmn_identity = 1;
   rrc->ra_trigger = RA_NOT_RUNNING;
@@ -2280,7 +2375,7 @@ static void nr_rrc_ue_decode_NR_BCCH_DL_SCH_Message(NR_UE_RRC_INST_t *rrc,
 
 static void rrc_ue_generate_RRCSetupComplete(NR_UE_RRC_INST_t *rrc, const uint8_t Transaction_id)
 {
-  uint8_t buffer[100];
+  uint8_t buffer[512]; // presec: M0 + extension (was 100)
   as_nas_info_t initialNasMsg = {0};
 
   if (IS_SA_MODE(get_softmodem_params())) {
@@ -2319,6 +2414,22 @@ static void rrc_ue_generate_RRCSetupComplete(NR_UE_RRC_INST_t *rrc, const uint8_
     memcpy(initialNasMsg.nas_data, nr_nas_attach_req_imsi_dummy_NSA_case, initialNasMsg.length);
   }
 
+  /* presec 4.5: extension over M0 = the exact dedicatedNAS-Message bytes */
+  uint8_t presec_ext[PRESEC_RRC_TLV_MAX_LEN];
+  size_t presec_ext_len = 0;
+  if (rrc->presec.kpreas_valid) {
+    presec_ext_len = presec_ue_rrc_complete_ext(&rrc->presec.keys,
+                                                rrc->rnti,
+                                                rrc->presec.ue_rrc_id,
+                                                rrc->presec.cell.plmn,
+                                                initialNasMsg.nas_data,
+                                                initialNasMsg.length,
+                                                presec_ext,
+                                                sizeof(presec_ext));
+    AssertFatal(presec_ext_len > 0, "PRESEC RRC_COMPLETE_TAG FAIL\n");
+    RRCLOG_I("PRESEC RRC_COMPLETE_TAG OK (M0 %u B, ext %zu B)\n", initialNasMsg.length, presec_ext_len);
+  }
+
   // Encode RRCSetupComplete
   int size = do_RRCSetupComplete(buffer,
                                  sizeof(buffer),
@@ -2327,7 +2438,9 @@ static void rrc_ue_generate_RRCSetupComplete(NR_UE_RRC_INST_t *rrc, const uint8_
                                  rrc->ra_trigger == RRC_CONNECTION_SETUP,
                                  rrc->fiveG_S_TMSI,
                                  (const uint32_t)initialNasMsg.length,
-                                 (const char*)initialNasMsg.nas_data);
+                                 (const char*)initialNasMsg.nas_data,
+                                 presec_ext_len ? presec_ext : NULL,
+                                 presec_ext_len);
 
   // Free dynamically allocated data (heap allocated in both SA and NSA)
   free(initialNasMsg.nas_data);
@@ -2393,6 +2506,12 @@ static void nr_rrc_process_rrcsetup(NR_UE_RRC_INST_t *rrc, const NR_RRCSetup_t *
   // or RRCResumeRequest or RRCResumeRequest1
   if (rrc->ra_trigger == RRC_CONNECTION_REESTABLISHMENT || rrc->ra_trigger == RRC_RESUME_REQUEST)
     nr_rrc_rrcsetup_fallback(rrc);
+
+  /* presec 4.5: verify the RRCSetup signature before applying it (fail closed) */
+  if (presec_ue_enabled() && !presec_process_rrcsetup(rrc, rrcSetup)) {
+    nr_rrc_going_to_IDLE(rrc, RRC_CONNECTION_FAILURE, NULL);
+    return;
+  }
 
   // perform the cell group configuration procedure in accordance with the received masterCellGroup
   bool ret = nr_rrc_ue_process_masterCellGroup(rrc, &rrcSetup->criticalExtensions.choice.rrcSetup->masterCellGroup, NULL, 0);
@@ -2685,6 +2804,13 @@ static void nr_rrc_ue_process_securityModeCommand(NR_UE_RRC_INST_t *rrc,
   srb_id = 1; // SecurityModeComplete in SRB1
   nr_pdcp_data_req_srb(rrc->ue_id, srb_id, 0, (enc_rval.encoded + 7) / 8, buffer, deliver_pdu_srb_rlc, NULL);
 
+  /* presec 4.10: AS security active, PDCP integrity takes over from the KpreAS tags */
+  if (rrc->presec.kpreas_valid) {
+    presec_ue_rrc_erase(&rrc->presec);
+    rrc->presec.as_active = true;
+    RRCLOG_I("PRESEC AS_SECURITY_ACTIVE OK (KpreAS erased)\n");
+  }
+
   /* after encoding SecurityModeComplete we activate both ciphering and integrity */
   security_parameters.ciphering_algorithm = rrc->cipheringAlgorithm;
   // configure lower layers to apply SRB integrity protection and ciphering
@@ -2938,6 +3064,23 @@ static int nr_rrc_ue_decode_dcch(NR_UE_RRC_INST_t *rrc,
             NR_DLInformationTransfer_IEs_t *dlInfo_IE = dlInfo->criticalExtensions.choice.dlInformationTransfer;
             /* This message hold a dedicated info NAS payload, forward it to NAS */
             NR_DedicatedNAS_Message_t *dedicatedNAS_Message = dlInfo_IE->dedicatedNAS_Message;
+            /* presec 4.10: verify rrc_mac before AS security; drop the message on failure */
+            if (dedicatedNAS_Message && rrc->presec.kpreas_valid && !rrc->presec.as_active) {
+              const char *why = "";
+              const OCTET_STRING_t *ext = dlInfo_IE->lateNonCriticalExtension;
+              if (!presec_ue_dl_info_check(rrc->presec.keys.kpreas,
+                                           rrc->rnti,
+                                           rrc->presec.ue_rrc_id,
+                                           dedicatedNAS_Message->buf,
+                                           dedicatedNAS_Message->size,
+                                           ext ? ext->buf : NULL,
+                                           ext ? ext->size : 0,
+                                           &why)) {
+                RRCLOG_E("PRESEC DL_INFO_MAC_FAIL %s: NAS message dropped\n", why);
+                break;
+              }
+              RRCLOG_D("PRESEC DL_INFO_MAC OK\n");
+            }
             if (dedicatedNAS_Message) {
               MessageDef *ittiMsg = itti_alloc_new_message(TASK_RRC_NRUE, rrc->ue_id, NAS_DOWNLINK_DATA_IND);
               dl_info_transfer_ind_t *msg = &NAS_DOWNLINK_DATA_IND(ittiMsg);
@@ -2977,7 +3120,22 @@ static int nr_rrc_ue_decode_dcch(NR_UE_RRC_INST_t *rrc,
 static void nr_rrc_ue_send_ul_information_transfer_nas(NR_UE_RRC_INST_t *rrc, uint32_t nas_length, uint8_t *nas_pdu)
 {
   uint8_t *buffer = NULL;
-  const int enc_bytes = do_NR_ULInformationTransfer(&buffer, nas_length, nas_pdu);
+  /* presec 4.10: rrc_mac before AS security */
+  uint8_t presec_ext[PRESEC_RRC_TLV_MAX_LEN];
+  size_t presec_ext_len = 0;
+  if (rrc->presec.kpreas_valid && !rrc->presec.as_active) {
+    presec_ext_len = presec_ue_ul_info_ext(rrc->presec.keys.kpreas,
+                                           rrc->rnti,
+                                           rrc->presec.ue_rrc_id,
+                                           nas_pdu,
+                                           nas_length,
+                                           presec_ext,
+                                           sizeof(presec_ext));
+    AssertFatal(presec_ext_len > 0, "PRESEC UL_INFO_MAC FAIL\n");
+    RRCLOG_D("PRESEC UL_INFO_MAC OK\n");
+  }
+  const int enc_bytes =
+      do_NR_ULInformationTransfer(&buffer, nas_length, nas_pdu, presec_ext_len ? presec_ext : NULL, presec_ext_len);
   const rb_id_t srb_id = rrc->Srb[2] == RB_ESTABLISHED ? 2 : 1;
   RRCLOG_D("PDCP_DATA_REQ ULInformationTransfer (NAS %u B) -> SRB%d encoded %d B\n", nas_length, (int)srb_id, enc_bytes);
   nr_pdcp_data_req_srb(rrc->ue_id, srb_id, 0, enc_bytes, buffer, deliver_pdu_srb_rlc, NULL);
@@ -3672,6 +3830,10 @@ void nr_rrc_going_to_IDLE(NR_UE_RRC_INST_t *rrc,
                           NR_Release_Cause_t release_cause,
                           NR_RRCRelease_t *RRCRelease)
 {
+  /* presec: connection keys never outlive the RRC connection */
+  presec_ue_rrc_erase(&rrc->presec);
+  rrc->presec.as_active = false;
+
   NR_UE_Timers_Constants_t *tac = &rrc->timers_and_constants;
   struct NR_RRCRelease_IEs *rrcReleaseIEs = RRCRelease ? RRCRelease->criticalExtensions.choice.rrcRelease : NULL;
 
