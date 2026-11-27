@@ -221,6 +221,7 @@ int presec_ue_nas_m0_sent(presec_ue_nas_t *s, const uint8_t *m0, size_t m0_len)
 {
   if (s->stage != PRESEC_UE_NAS_M0_KEYS || presec_th_next(m0, m0_len, s->th0, s->th) != 0)
     return -1;
+  memcpy(s->th1, s->th, PRESEC_HASH_LEN);
   s->stage = PRESEC_UE_NAS_M0_SENT;
   return 0;
 }
@@ -258,6 +259,7 @@ int presec_ue_nas_authreq(presec_ue_nas_t *s,
     return -1;
   }
   memcpy(s->th, th2, PRESEC_HASH_LEN);
+  memcpy(s->th2, th2, PRESEC_HASH_LEN);
   s->stage = PRESEC_UE_NAS_AUTH_OK;
   return 0;
 }
@@ -308,4 +310,130 @@ int presec_ue_nas_reg_accept(presec_ue_nas_t *s, const uint8_t *m5, size_t m5_le
     return -1;
   }
   return 0; /* stage DONE (set by nas_next) */
+}
+
+/* ---------------- D10 pre-security rejects ---------------- */
+
+static int has_kprenas(const presec_ue_nas_t *s)
+{
+  return s->stage >= PRESEC_UE_NAS_AUTH_OK && s->stage <= PRESEC_UE_NAS_M4;
+}
+
+size_t presec_ue_nas_dl_reject_len(const presec_ue_nas_t *s)
+{
+  if (s->stage == PRESEC_UE_NAS_M0_SENT)
+    return PRESEC_SIG_LEN;
+  if (has_kprenas(s))
+    return PRESEC_TAG_LEN;
+  return 0;
+}
+
+int presec_ue_nas_verify_dl_reject(const presec_ue_nas_t *s, const uint8_t *r, size_t r_len, const uint8_t *val,
+                                   size_t val_len, const char **why)
+{
+  uint8_t tag[PRESEC_TAG_LEN];
+  int ok;
+  const size_t want = presec_ue_nas_dl_reject_len(s);
+  if (want == 0) {
+    *why = "no presec context to verify a reject (FAILED or out of sequence)";
+    return 0;
+  }
+  if (!val || val_len != want) {
+    *why = want == PRESEC_SIG_LEN ? "missing Sig_Rej_DL" : "missing Tag_Rej_DL";
+    return 0;
+  }
+  if (want == PRESEC_SIG_LEN) {
+    ok = presec_nas_reject_verify(s->pk_amf_sig, s->th1, r, r_len, val) == 1;
+    if (!ok)
+      *why = "Sig_Rej_DL invalid";
+    return ok;
+  }
+  if (presec_nas_reject_mac(s->kprenas, 0, s->th2, r, r_len, tag) != 0) {
+    *why = "crypto failure";
+    return 0;
+  }
+  ok = presec_ct_equal(tag, val, PRESEC_TAG_LEN);
+  presec_cleanse(tag, sizeof(tag));
+  if (!ok)
+    *why = "Tag_Rej_DL invalid";
+  return ok;
+}
+
+int presec_ue_nas_ul_reject_tag(const presec_ue_nas_t *s, const uint8_t *r, size_t r_len, uint8_t tag[PRESEC_TAG_LEN])
+{
+  if (!has_kprenas(s))
+    return -1;
+  return presec_nas_reject_mac(s->kprenas, 1, s->th2, r, r_len, tag);
+}
+
+int presec_ue_rrc_reject_check(const presec_ue_gnb_entry_t *gnb,
+                               uint16_t rnti,
+                               uint64_t ue_rrc_id,
+                               const uint8_t *r,
+                               size_t r_len,
+                               const uint8_t *ext,
+                               size_t ext_len,
+                               const char **why)
+{
+  presec_rrc_fields_t f;
+  if (!gnb) {
+    *why = "no verified cell";
+    return 0;
+  }
+  if (!ext || ext_len == 0) {
+    *why = "no Sig_RRCRej";
+    return 0;
+  }
+  if (presec_rrc_tlv_parse(ext, ext_len, &f) != 0 || !f.sig || f.pk || f.nonce || f.tag) {
+    *why = "malformed RRCReject extension";
+    return 0;
+  }
+  if (presec_rrc_reject_verify(gnb->pk_sig, rnti, ue_rrc_id, r, r_len, f.sig) != 1) {
+    *why = "Sig_RRCRej invalid";
+    return 0;
+  }
+  return 1;
+}
+
+int presec_ue_rrc_release_check(const presec_ue_gnb_entry_t *gnb,
+                                const uint8_t *kpreas,
+                                uint16_t rnti,
+                                uint64_t ue_rrc_id,
+                                const uint8_t *r,
+                                size_t r_len,
+                                const uint8_t *ext,
+                                size_t ext_len,
+                                const char **why)
+{
+  presec_rrc_fields_t f;
+  uint8_t tag[PRESEC_TAG_LEN];
+  int ok;
+  if (!ext || ext_len == 0) {
+    *why = "no Tag_RRCRel / Sig_RRCRel";
+    return 0;
+  }
+  if (presec_rrc_tlv_parse(ext, ext_len, &f) != 0 || f.pk || f.nonce || (!f.sig == !f.tag)) {
+    *why = "malformed RRCRelease extension";
+    return 0;
+  }
+  if (f.sig) {
+    if (!gnb || presec_rrc_release_verify(gnb->pk_sig, rnti, ue_rrc_id, r, r_len, f.sig) != 1) {
+      *why = "Sig_RRCRel invalid";
+      return 0;
+    }
+    return 1;
+  }
+  if (!kpreas) {
+    *why = "Tag_RRCRel but no KpreAS";
+    return 0;
+  }
+  if (presec_rrc_release_mac(kpreas, rnti, ue_rrc_id, r, r_len, tag) != 0) {
+    *why = "crypto failure";
+    return 0;
+  }
+  ok = presec_ct_equal(tag, f.tag, PRESEC_TAG_LEN);
+  presec_cleanse(tag, sizeof(tag));
+  if (!ok)
+    *why = "Tag_RRCRel invalid";
+  return ok;
 }

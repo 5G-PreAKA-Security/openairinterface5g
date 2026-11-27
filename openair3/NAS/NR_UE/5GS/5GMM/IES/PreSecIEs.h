@@ -36,4 +36,8 @@ typedef struct {
  * exact value length, and 0x7F must be the last IE. Unknown IEs are skipped per TS 24.007 11.2.4. */
 int presec_nas_scan_authreq(const uint8_t *pdu, size_t len, presec_nas_authreq_t *out);
 
+/* D10: split a trailing 0x7F IE with a value of exactly want_len bytes from a reject PDU.
+ * Returns 1 and sets *r_len (PDU without the IE) and *val if present, 0 if absent. */
+int presec_nas_split_last(const uint8_t *pdu, size_t len, size_t want_len, size_t *r_len, const uint8_t **val);
+
 #endif /* PRESEC_IES_H_ */

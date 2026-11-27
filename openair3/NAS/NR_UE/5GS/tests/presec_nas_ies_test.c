@@ -228,6 +228,22 @@ static void test_generate_regreq(void)
   presec_ue_nas_erase(&nas.presec);
 }
 
+static void test_split_last(void)
+{
+  size_t r_len;
+  const uint8_t *v;
+  CHECK("split: RegReject + 64 B sig",
+        presec_nas_split_last(PV_rej_reg_full, sizeof(PV_rej_reg_full), 64, &r_len, &v) == 1 && r_len == sizeof(PV_rej_reg_r)
+            && memcmp(v, PV_sig_rej_reg_dl, 64) == 0);
+  CHECK("split: AuthReject + 16 B tag",
+        presec_nas_split_last(PV_rej_auth_full, sizeof(PV_rej_auth_full), 16, &r_len, &v) == 1
+            && r_len == sizeof(PV_rej_auth_r) && memcmp(v, PV_tag_rej_auth_dl, 16) == 0);
+  CHECK("split: wrong expected length -> absent",
+        presec_nas_split_last(PV_rej_auth_full, sizeof(PV_rej_auth_full), 64, &r_len, &v) == 0
+            && r_len == sizeof(PV_rej_auth_full) && v == NULL);
+  CHECK("split: standard reject -> absent", presec_nas_split_last(PV_rej_reg_r, sizeof(PV_rej_reg_r), 64, &r_len, &v) == 0);
+}
+
 int main(void)
 {
   logInit();
@@ -236,6 +252,7 @@ int main(void)
   test_authresp();
   test_authreq_scan();
   test_generate_regreq();
+  test_split_last();
   printf("%d/%d checks passed\n", checks - failures, checks);
   return failures == 0 ? 0 : 1;
 }

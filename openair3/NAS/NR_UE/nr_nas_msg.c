@@ -1318,7 +1318,52 @@ static void generateAuthenticationResp(nr_ue_nas_t *nas, as_nas_info_t *initialN
 
 /** @brief Send Authentication Failure message from the UE to the AMF to
  * indicate that authentication of the network has failed */
-static void generateAuthenticationFailure(as_nas_info_t *initialNasMsg, cause_id_t cause)
+/* ---------------- presec D10: pre-security rejects ---------------- */
+
+/* DL Registration / Authentication Reject without NAS security: verify Sig_Rej_DL / Tag_Rej_DL and
+ * strip it (*len becomes the standard PDU length). -1 = ignore the reject (standard timers continue). */
+static int presec_check_dl_reject(nr_ue_nas_t *nas, const uint8_t *pdu, uint32_t *len, const char *what)
+{
+  if (nas->presec.stage == PRESEC_UE_NAS_OFF || nas->presec.stage == PRESEC_UE_NAS_DONE)
+    return 0;
+  if (*len < 3 || pdu[1] != PLAIN_5GS_MSG)
+    return 0; /* protected by NAS security: standard */
+  const size_t want = presec_ue_nas_dl_reject_len(&nas->presec);
+  size_t r_len = *len;
+  const uint8_t *val = NULL;
+  const char *why = "";
+  if (want)
+    presec_nas_split_last(pdu, *len, want, &r_len, &val);
+  if (!presec_ue_nas_verify_dl_reject(&nas->presec, pdu, r_len, val, val ? want : 0, &why)) {
+    LOG_E(NAS, "PRESEC REJECT_SIG_FAIL %s: %s ignored\n", why, what);
+    return -1;
+  }
+  LOG_A(NAS, "PRESEC REJECT_SIG OK %s (%s)\n", what, want == PRESEC_SIG_LEN ? "Sig_Rej_DL" : "Tag_Rej_DL");
+  *len = (uint32_t)r_len;
+  return 0;
+}
+
+/* UL Authentication Failure / Security Mode Reject without NAS security: append Tag_Rej_UL (last IE). */
+static void presec_add_ul_reject_tag(nr_ue_nas_t *nas, as_nas_info_t *m, const char *what)
+{
+  uint8_t tag[PRESEC_TAG_LEN];
+  if (nas->presec.stage == PRESEC_UE_NAS_OFF || !m->nas_data || (int)m->length < 3 || m->nas_data[1] != PLAIN_5GS_MSG)
+    return;
+  if (presec_ue_nas_ul_reject_tag(&nas->presec, m->nas_data, m->length, tag) != 0) {
+    LOG_W(NAS, "PRESEC REJECT_PROTECT none: %s sent without Tag_Rej_UL (no KpreNAS)\n", what);
+    return;
+  }
+  const uint32_t ie = PRESEC_NAS_TLVE_HDR_LEN + PRESEC_TAG_LEN;
+  uint8_t *b = realloc(m->nas_data, m->length + ie);
+  AssertFatal(b, "PRESEC REJECT_PROTECT FAIL: out of memory\n");
+  m->nas_data = b;
+  AssertFatal(presec_nas_encode_tlve(PRESEC_NAS_IEI_CRYPTO, tag, PRESEC_TAG_LEN, b + m->length, ie) == (int)ie,
+              "PRESEC REJECT_PROTECT FAIL: encoding\n");
+  m->length += ie;
+  LOG_A(NAS, "PRESEC REJECT_PROTECT OK %s (Tag_Rej_UL)\n", what);
+}
+
+static void generateAuthenticationFailure(nr_ue_nas_t *nas, as_nas_info_t *initialNasMsg, cause_id_t cause)
 {
   int size = sizeof(fgmm_msg_header_t);
   fgmm_nas_message_plain_t plain = {0};
@@ -1332,6 +1377,7 @@ static void generateAuthenticationFailure(as_nas_info_t *initialNasMsg, cause_id
   size += 1;
   initialNasMsg->nas_data = malloc_or_fail(size * sizeof(*initialNasMsg->nas_data));
   initialNasMsg->length = mm_msg_encode(&plain, initialNasMsg->nas_data, size);
+  presec_add_ul_reject_tag(nas, initialNasMsg, "Authentication Failure"); /* presec D10 */
 }
 
 static void handle_fgmm_authentication_request(nr_ue_nas_t *nas, as_nas_info_t *initialNasMsg, byte_array_t *buffer)
@@ -1384,7 +1430,7 @@ static void handle_fgmm_authentication_request(nr_ue_nas_t *nas, as_nas_info_t *
     /* If the ngKSI value received is already associated with one
     of the 5G security contexts stored in the UE, send failure message */
     LOG_E(NAS, "Invalid NAS Key Set Identifier: send Authentication Failure\n");
-    generateAuthenticationFailure(initialNasMsg, ngKSI_already_in_use);
+    generateAuthenticationFailure(nas, initialNasMsg, ngKSI_already_in_use);
     return;
   }
   generateAuthenticationResp(nas, initialNasMsg, buffer->buf);
@@ -1399,6 +1445,11 @@ static void handle_fgmm_authentication_request(nr_ue_nas_t *nas, as_nas_info_t *
 static void handle_authentication_reject(nr_ue_nas_t *nas, uint8_t *pdu, int pdu_length)
 {
   LOG_E(NAS, "Received Authentication Reject message from the network\n");
+  /* presec D10: verify and strip Tag_Rej_DL / Sig_Rej_DL; ignore an unprotected reject */
+  uint32_t presec_len = pdu_length > 0 ? (uint32_t)pdu_length : 0;
+  if (presec_check_dl_reject(nas, pdu, &presec_len, "Authentication Reject") != 0)
+    return;
+  pdu_length = (int)presec_len;
   uint8_t eap_msg[MAX_EAP_CONTENTS_LEN] = {0};
   fgmm_auth_reject_msg_t msg = {.eap_msg.buf = eap_msg};
 
@@ -1570,6 +1621,7 @@ static void generateSecurityModeReject(nr_ue_nas_t *nas, as_nas_info_t *initialN
     // encode the message
     initialNasMsg->nas_data = malloc_or_fail(size);
     initialNasMsg->length = mm_msg_encode(&plain, initialNasMsg->nas_data, size);
+    presec_add_ul_reject_tag(nas, initialNasMsg, "Security Mode Reject"); /* presec D10 */
   }
 }
 
@@ -1668,8 +1720,8 @@ static void handle_security_mode_command(nr_ue_nas_t *nas, as_nas_info_t *initia
   if (nas->presec.stage != PRESEC_UE_NAS_OFF) {
     if (pdu_length <= 7 || presec_ue_nas_smc(&nas->presec, pdu + 7, pdu_length - 7) != 0) {
       LOG_E(NAS, "PRESEC TH4_FAIL Security Mode Command out of sequence: rejected\n");
+      generateSecurityModeReject(nas, initialNasMsg, Security_mode_rejected_unspecified); /* tagged (D10) */
       presec_ue_nas_fail(&nas->presec);
-      generateSecurityModeReject(nas, initialNasMsg, Security_mode_rejected_unspecified);
       return;
     }
   }
@@ -2693,6 +2745,14 @@ static void handle_registration_reject(nr_ue_nas_t *nas, const byte_array_t *buf
   if (nas->termination_procedure) {
     return; // already in termination procedure, ignore registration reject
   }
+
+  /* presec D10: verify and strip Sig_Rej_DL / Tag_Rej_DL; ignore an unprotected reject */
+  byte_array_t presec_ba = *buffer;
+  uint32_t presec_len = (uint32_t)presec_ba.len;
+  if (presec_check_dl_reject(nas, presec_ba.buf, &presec_len, "Registration Reject") != 0)
+    return;
+  presec_ba.len = presec_len;
+  buffer = &presec_ba;
 
   fgs_registration_reject_msg_t msg = {0};
 

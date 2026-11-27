@@ -180,6 +180,73 @@ int main(void)
     presec_ue_nas_erase(&ns);
     CHECK("nas: erase -> OFF", ns.stage == PRESEC_UE_NAS_OFF);
 
+    /* D10 pre-security rejects */
+    {
+      presec_ue_nas_t r;
+      uint8_t t16[16], bad[64];
+      presec_ue_nas_start(&r, PV_th0, PV_TAC, PV_pk_amf_sig);
+      presec_ue_nas_m0_keys(&r, PV_sk_ue_eph_nas, PV_nonce_ue_nas);
+      presec_ue_nas_m0_sent(&r, PV_m0, sizeof(PV_m0));
+      CHECK("rej: before AuthReq expects a 64 B signature", presec_ue_nas_dl_reject_len(&r) == 64);
+      CHECK("rej: RegReject Sig_Rej_DL (TH1) accepted",
+            presec_ue_nas_verify_dl_reject(&r, PV_rej_reg_r, sizeof(PV_rej_reg_r), PV_sig_rej_reg_dl, 64, &why) == 1);
+      CHECK("rej: unsigned RegReject ignored",
+            presec_ue_nas_verify_dl_reject(&r, PV_rej_reg_r, sizeof(PV_rej_reg_r), NULL, 0, &why) == 0);
+      memcpy(bad, PV_sig_rej_reg_dl, 64);
+      bad[5] ^= 1;
+      CHECK("rej: bad Sig_Rej_DL ignored",
+            presec_ue_nas_verify_dl_reject(&r, PV_rej_reg_r, sizeof(PV_rej_reg_r), bad, 64, &why) == 0);
+      CHECK("rej: no UL tag before KpreNAS", presec_ue_nas_ul_reject_tag(&r, PV_rej_smr_r, sizeof(PV_rej_smr_r), t16) != 0);
+      presec_ue_nas_authreq(&r, PV_m1_full, sizeof(PV_m1), PV_pk_amf_eph_nas, PV_nonce_amf_nas, PV_sig_amf_nas, &why);
+      CHECK("rej: with KpreNAS expects a 16 B tag", presec_ue_nas_dl_reject_len(&r) == 16);
+      CHECK("rej: AuthReject Tag_Rej_DL (TH2) accepted",
+            presec_ue_nas_verify_dl_reject(&r, PV_rej_auth_r, sizeof(PV_rej_auth_r), PV_tag_rej_auth_dl, 16, &why) == 1);
+      CHECK("rej: old-session signature not accepted any more",
+            presec_ue_nas_verify_dl_reject(&r, PV_rej_reg_r, sizeof(PV_rej_reg_r), PV_sig_rej_reg_dl, 64, &why) == 0);
+      CHECK("rej: AuthFailure Tag_Rej_UL == vector",
+            presec_ue_nas_ul_reject_tag(&r, PV_rej_authfail_r, sizeof(PV_rej_authfail_r), t16) == 0
+                && memcmp(t16, PV_tag_rej_authfail_ul, 16) == 0);
+      presec_ue_nas_authresp(&r, PV_m2, sizeof(PV_m2), t16);
+      presec_ue_nas_smc(&r, PV_m3, sizeof(PV_m3));
+      CHECK("rej: SMR Tag_Rej_UL (still TH2) == vector",
+            presec_ue_nas_ul_reject_tag(&r, PV_rej_smr_r, sizeof(PV_rej_smr_r), t16) == 0
+                && memcmp(t16, PV_tag_rej_smr_ul, 16) == 0);
+      presec_ue_nas_fail(&r);
+      CHECK("rej: FAILED -> every reject ignored",
+            presec_ue_nas_dl_reject_len(&r) == 0
+                && presec_ue_nas_verify_dl_reject(&r, PV_rej_auth_r, sizeof(PV_rej_auth_r), PV_tag_rej_auth_dl, 16, &why) == 0);
+      presec_ue_nas_erase(&r);
+
+      /* RRC */
+      CHECK("rej: RRCReject Sig_RRCRej accepted",
+            presec_ue_rrc_reject_check(gnb, (uint16_t)PV_RNTI, PV_UE_RRC_ID, PV_rrc_reject_r, sizeof(PV_rrc_reject_r),
+                                       PV_ext_rrc_reject, sizeof(PV_ext_rrc_reject), &why) == 1);
+      CHECK("rej: RRCReject for another UE_RRC_ID ignored",
+            presec_ue_rrc_reject_check(gnb, (uint16_t)PV_RNTI, PV_UE_RRC_ID ^ 2, PV_rrc_reject_r, sizeof(PV_rrc_reject_r),
+                                       PV_ext_rrc_reject, sizeof(PV_ext_rrc_reject), &why) == 0);
+      CHECK("rej: unsigned RRCReject ignored",
+            presec_ue_rrc_reject_check(gnb, (uint16_t)PV_RNTI, PV_UE_RRC_ID, PV_rrc_reject_r, sizeof(PV_rrc_reject_r), NULL,
+                                       0, &why) == 0);
+      CHECK("rej: RRCRelease Tag_RRCRel (KpreAS) accepted",
+            presec_ue_rrc_release_check(gnb, PV_kpreas, (uint16_t)PV_RNTI, PV_UE_RRC_ID, PV_rrc_release_r,
+                                        sizeof(PV_rrc_release_r), PV_ext_rrc_release_tag, sizeof(PV_ext_rrc_release_tag),
+                                        &why) == 1);
+      CHECK("rej: RRCRelease Sig_RRCRel accepted without KpreAS",
+            presec_ue_rrc_release_check(gnb, NULL, (uint16_t)PV_RNTI, PV_UE_RRC_ID, PV_rrc_release_r,
+                                        sizeof(PV_rrc_release_r), PV_ext_rrc_release_sig, sizeof(PV_ext_rrc_release_sig),
+                                        &why) == 1);
+      CHECK("rej: RRCRelease tag without KpreAS ignored",
+            presec_ue_rrc_release_check(gnb, NULL, (uint16_t)PV_RNTI, PV_UE_RRC_ID, PV_rrc_release_r,
+                                        sizeof(PV_rrc_release_r), PV_ext_rrc_release_tag, sizeof(PV_ext_rrc_release_tag),
+                                        &why) == 0);
+      CHECK("rej: RRCRelease signed as RRCReject ignored",
+            presec_ue_rrc_release_check(gnb, PV_kpreas, (uint16_t)PV_RNTI, PV_UE_RRC_ID, PV_rrc_reject_r,
+                                        sizeof(PV_rrc_reject_r), PV_ext_rrc_reject, sizeof(PV_ext_rrc_reject), &why) == 0);
+      CHECK("rej: unprotected RRCRelease ignored",
+            presec_ue_rrc_release_check(gnb, PV_kpreas, (uint16_t)PV_RNTI, PV_UE_RRC_ID, PV_rrc_release_r,
+                                        sizeof(PV_rrc_release_r), NULL, 0, &why) == 0);
+    }
+
     /* fail closed: after a failure every presec step is refused until the next start() */
     presec_ue_nas_start(&ns, PV_th0, PV_TAC, PV_pk_amf_sig);
     presec_ue_nas_m0_keys(&ns, PV_sk_ue_eph_nas, PV_nonce_ue_nas);

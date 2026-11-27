@@ -113,6 +113,7 @@ typedef struct {
   uint8_t pk_amf[PRESEC_ECDH_PK_LEN], nonce_amf[PRESEC_NONCE_LEN];
   uint8_t kprenas[PRESEC_KEY_LEN];
   uint8_t th[PRESEC_HASH_LEN]; /* latest TH_i */
+  uint8_t th1[PRESEC_HASH_LEN], th2[PRESEC_HASH_LEN]; /* D10: reject binding */
   uint8_t ck_nas0[PRESEC_KEY_LEN]; /* memory only, never sent */
   char ck_fp[PRESEC_FP_HEX_LEN + 1];
 } presec_ue_nas_t;
@@ -141,6 +142,37 @@ int presec_ue_nas_smc(presec_ue_nas_t *s, const uint8_t *m3, size_t m3_len);
 int presec_ue_nas_smc_complete(presec_ue_nas_t *s, const uint8_t *m4, size_t m4_len);
 /* 4.13/4.14: TH6 over M5 (plain RegistrationAccept), CK_NAS_0 from K_SEAF and TAC; erase KpreNAS. */
 int presec_ue_nas_reg_accept(presec_ue_nas_t *s, const uint8_t *m5, size_t m5_len, const uint8_t kseaf[PRESEC_KEY_LEN]);
+/* D10: verify a DL pre-security reject (Registration / Authentication Reject).
+ * r = PDU without the 0x7F IE, val = its value. Before KpreNAS (stage M0_SENT): Sig_Rej_DL
+ * (64 B) over TH1; with KpreNAS (AUTH_OK..M4): Tag_Rej_DL (16 B) over TH2. 1 = valid.
+ * The expected value length for the current stage is returned in *want (0 = none possible). */
+int presec_ue_nas_verify_dl_reject(const presec_ue_nas_t *s, const uint8_t *r, size_t r_len, const uint8_t *val,
+                                   size_t val_len, const char **why);
+size_t presec_ue_nas_dl_reject_len(const presec_ue_nas_t *s);
+/* D10: Tag_Rej_UL for Authentication Failure / Security Mode Reject. -1 if no KpreNAS. */
+int presec_ue_nas_ul_reject_tag(const presec_ue_nas_t *s, const uint8_t *r, size_t r_len, uint8_t tag[PRESEC_TAG_LEN]);
+
+/* D10 RRC: RRCReject (Sig_RRCRej) and RRCRelease before AS security (Tag_RRCRel with KpreAS,
+ * or Sig_RRCRel). r = UPER message with the lateNonCriticalExtension absent, ext = that extension.
+ * kpreas may be NULL (then only a signature is accepted). 1 = valid. */
+int presec_ue_rrc_reject_check(const presec_ue_gnb_entry_t *gnb,
+                               uint16_t rnti,
+                               uint64_t ue_rrc_id,
+                               const uint8_t *r,
+                               size_t r_len,
+                               const uint8_t *ext,
+                               size_t ext_len,
+                               const char **why);
+int presec_ue_rrc_release_check(const presec_ue_gnb_entry_t *gnb,
+                                const uint8_t *kpreas,
+                                uint16_t rnti,
+                                uint64_t ue_rrc_id,
+                                const uint8_t *r,
+                                size_t r_len,
+                                const uint8_t *ext,
+                                size_t ext_len,
+                                const char **why);
+
 /* erase all secrets and go to OFF (presec not used for this registration) */
 void presec_ue_nas_erase(presec_ue_nas_t *s);
 /* erase all secrets and go to FAILED (fail closed) */

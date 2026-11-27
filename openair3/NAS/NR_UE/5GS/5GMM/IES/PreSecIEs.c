@@ -113,3 +113,18 @@ int presec_nas_scan_authreq(const uint8_t *pdu, size_t len, presec_nas_authreq_t
     out->m1_len = len;
   return 0;
 }
+
+int presec_nas_split_last(const uint8_t *pdu, size_t len, size_t want_len, size_t *r_len, const uint8_t **val)
+{
+  const size_t ie = PRESEC_NAS_TLVE_HDR_LEN + want_len;
+  *r_len = len;
+  *val = NULL;
+  if (!pdu || want_len == 0 || want_len > 0xffff || len < 3 + ie)
+    return 0;
+  if (pdu[len - ie] != PRESEC_NAS_IEI_CRYPTO || pdu[len - ie + 1] != (want_len >> 8)
+      || pdu[len - ie + 2] != (want_len & 0xff))
+    return 0;
+  *r_len = len - ie;
+  *val = pdu + len - want_len;
+  return 1;
+}

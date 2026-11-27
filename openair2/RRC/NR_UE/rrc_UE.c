@@ -425,6 +425,86 @@ static bool presec_sib1_allows_camping(NR_UE_RRC_INST_t *rrc, const NR_SIB1_t *s
 }
 
 /** @brief presec 4.5: verify Sig_gNB_rrc, derive KpreAS and TH0. Returns false to abort the RRC setup. */
+/* presec D10: UPER-encode the decoded message with one lateNonCriticalExtension removed (= R) */
+static int presec_reencode_without_ext(const asn_TYPE_descriptor_t *td,
+                                       void *msg,
+                                       OCTET_STRING_t **ext_slot,
+                                       uint8_t *buf,
+                                       size_t cap,
+                                       const uint8_t **ext,
+                                       size_t *ext_len)
+{
+  OCTET_STRING_t *e = *ext_slot;
+  *ext = e ? e->buf : NULL;
+  *ext_len = e ? e->size : 0;
+  *ext_slot = NULL;
+  asn_enc_rval_t r = uper_encode_to_buffer(td, NULL, msg, buf, cap);
+  *ext_slot = e;
+  if (r.encoded < 0)
+    return -1;
+  return (int)((r.encoded + 7) / 8);
+}
+
+/* presec D10: RRCReject must carry a valid Sig_RRCRej; otherwise it is ignored (T300 continues) */
+static bool presec_rrcreject_ok(NR_UE_RRC_INST_t *rrc, NR_DL_CCCH_Message_t *msg)
+{
+  presec_ue_rrc_t *p = &rrc->presec;
+  NR_RRCReject_IEs_t *ies = msg->message.choice.c1->choice.rrcReject->criticalExtensions.choice.rrcReject;
+  uint8_t r[256];
+  const uint8_t *ext = NULL;
+  size_t ext_len = 0;
+  const char *why = "no RRCReject-IEs";
+  int r_len = -1;
+  if (ies)
+    r_len = presec_reencode_without_ext(&asn_DEF_NR_DL_CCCH_Message, msg, &ies->lateNonCriticalExtension, r, sizeof(r),
+                                        &ext, &ext_len);
+  if (ies && r_len < 0)
+    why = "re-encoding failed";
+  else if (ies && !p->ue_rrc_id_valid)
+    why = "no pending SUCI RRCSetupRequest";
+  else if (ies && presec_ue_rrc_reject_check(p->sib1_ok ? p->gnb : NULL, rrc->rnti, p->ue_rrc_id, r, r_len, ext, ext_len, &why))
+    {
+      RRCLOG_A("PRESEC REJECT_SIG OK RRCReject (Sig_RRCRej)\n");
+      return true;
+    }
+  RRCLOG_E("PRESEC REJECT_SIG_FAIL %s: RRCReject ignored\n", why);
+  return false;
+}
+
+/* presec D10: RRCRelease before AS security must carry Tag_RRCRel or Sig_RRCRel; otherwise it is ignored */
+static bool presec_rrcrelease_ok(NR_UE_RRC_INST_t *rrc, NR_DL_DCCH_Message_t *msg)
+{
+  presec_ue_rrc_t *p = &rrc->presec;
+  NR_RRCRelease_IEs_t *ies = msg->message.choice.c1->choice.rrcRelease->criticalExtensions.choice.rrcRelease;
+  uint8_t r[512];
+  const uint8_t *ext = NULL;
+  size_t ext_len = 0;
+  const char *why = "no RRCRelease-IEs";
+  int r_len = -1;
+  if (!presec_ue_enabled() || !p->ue_rrc_id_valid || p->as_active)
+    return true; /* presec off, no presec connection, or AS security active (PDCP protects it) */
+  if (ies)
+    r_len = presec_reencode_without_ext(&asn_DEF_NR_DL_DCCH_Message, msg, &ies->lateNonCriticalExtension, r, sizeof(r),
+                                        &ext, &ext_len);
+  if (ies && r_len < 0)
+    why = "re-encoding failed";
+  else if (ies
+           && presec_ue_rrc_release_check(p->sib1_ok ? p->gnb : NULL,
+                                          p->kpreas_valid ? p->keys.kpreas : NULL,
+                                          rrc->rnti,
+                                          p->ue_rrc_id,
+                                          r,
+                                          r_len,
+                                          ext,
+                                          ext_len,
+                                          &why)) {
+    RRCLOG_A("PRESEC REJECT_SIG OK RRCRelease before AS security\n");
+    return true;
+  }
+  RRCLOG_E("PRESEC REJECT_SIG_FAIL %s: RRCRelease ignored\n", why);
+  return false;
+}
+
 static bool presec_process_rrcsetup(NR_UE_RRC_INST_t *rrc, const NR_RRCSetup_t *rrcSetup)
 {
   presec_ue_rrc_t *p = &rrc->presec;
@@ -2628,6 +2708,10 @@ static int8_t nr_rrc_ue_decode_ccch(NR_UE_RRC_INST_t *rrc, const NRRrcMacCcchDat
 
        case NR_DL_CCCH_MessageType__c1_PR_rrcReject:
          RRCLOG_W("Logical Channel DL-CCCH (SRB0), Received RRCReject \n");
+         if (presec_ue_enabled() && !presec_rrcreject_ok(rrc, dl_ccch_msg)) {
+           rval = 0; /* presec D10: ignored, T300 continues */
+           break;
+         }
          nr_rrc_process_rrcreject(rrc, dl_ccch_msg->message.choice.c1->choice.rrcReject);
          rval = 0;
          break;
@@ -3046,6 +3130,8 @@ static int nr_rrc_ue_decode_dcch(NR_UE_RRC_INST_t *rrc,
           break;
         case NR_DL_DCCH_MessageType__c1_PR_rrcRelease:
           RRCLOG_I("Received RRCRelease (gNB %d)\n", gNB_indexP);
+          if (!presec_rrcrelease_ok(rrc, dl_dcch_msg))
+            break; /* presec D10: ignored */
           // delay the actions 60 ms from the moment the RRCRelease message was received
           UPDATE_IE(rrc->RRCRelease, dl_dcch_msg->message.choice.c1->choice.rrcRelease, NR_RRCRelease_t);
           nr_timer_setup(&rrc->release_timer, 60, 10); // 10ms step
