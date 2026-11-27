@@ -1,0 +1,106 @@
+/*
+ * presec_ue.c - presec (V13) configuration of the OAI nrUE.
+ */
+#include "presec_ue.h"
+
+#include <pthread.h>
+#include <string.h>
+
+#include "common/config/config_userapi.h"
+#include "common/utils/LOG/log.h"
+#include "common/utils/assertions.h"
+
+// clang-format off
+#define PRESEC_UE_PARAMS_DESC { \
+    {"enabled", "presec (V13) enabled\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
+}
+#define PRESEC_KEYSTORE_PARAMS_DESC { \
+    {"pk_amf_sig", "AMF Ed25519 public key (hex)\n", 0, .strptr=NULL, .defstrval="", TYPE_STRING, 0}, \
+}
+#define PRESEC_KEYSTORE_GNB_PARAMS_DESC { \
+    {"pk_gnb_sig", "gNB Ed25519 public key (hex)\n", 0, .strptr=NULL,  .defstrval="",  TYPE_STRING, 0}, \
+    {"gnb_id",     "gNB-ID\n",                       0, .iptr=NULL,    .defintval=0,   TYPE_INT,    0}, \
+    {"gnb_id_len", "gNB-ID length in bits\n",        0, .iptr=NULL,    .defintval=22,  TYPE_INT,    0}, \
+    {"mcc",        "MCC\n",                          0, .iptr=NULL,    .defintval=0,   TYPE_INT,    0}, \
+    {"mnc",        "MNC\n",                          0, .iptr=NULL,    .defintval=0,   TYPE_INT,    0}, \
+    {"mnc_len",    "MNC digits\n",                   0, .iptr=NULL,    .defintval=2,   TYPE_INT,    0}, \
+    {"tac",        "TAC\n",                          0, .iptr=NULL,    .defintval=0,   TYPE_INT,    0}, \
+    {"nci",        "NR Cell Identity (36 bit)\n",    0, .i64ptr=NULL,  .defint64val=0, TYPE_INT64,  0}, \
+}
+// clang-format on
+
+static presec_ue_config_t g_presec_ue_cfg;
+static pthread_once_t g_presec_ue_once = PTHREAD_ONCE_INIT;
+
+static void presec_ue_load(void)
+{
+  paramdef_t params[] = PRESEC_UE_PARAMS_DESC;
+  int enabled = 0;
+  params[0].iptr = &enabled;
+  memset(&g_presec_ue_cfg, 0, sizeof(g_presec_ue_cfg));
+  config_get(config_get_if(), params, sizeofArray(params), "presec");
+  if (!enabled) {
+    LOG_I(NR_RRC, "PRESEC INIT OK enabled=0\n");
+    return;
+  }
+
+  char *pk_amf = NULL;
+  paramdef_t ks[] = PRESEC_KEYSTORE_PARAMS_DESC;
+  ks[0].strptr = &pk_amf;
+  int ret = config_get(config_get_if(), ks, sizeofArray(ks), "presec_keystore");
+  AssertFatal(ret >= 0 && pk_amf && presec_hex_decode(pk_amf, g_presec_ue_cfg.pk_amf_sig, PRESEC_SIG_PK_LEN) == 0,
+              "PRESEC INIT FAIL: presec enabled but presec_keystore.pk_amf_sig missing/invalid (@include the key store)\n");
+
+  paramdef_t gp[] = PRESEC_KEYSTORE_GNB_PARAMS_DESC;
+  const int ngp = sizeofArray(gp);
+  paramlist_def_t gl = {"gnbs"};
+  ret = config_getlist(config_get_if(), &gl, gp, ngp, "presec_keystore");
+  AssertFatal(ret >= 0 && gl.numelt > 0 && gl.numelt <= PRESEC_UE_MAX_GNBS,
+              "PRESEC INIT FAIL: presec_keystore.gnbs missing or more than %d entries\n",
+              PRESEC_UE_MAX_GNBS);
+  for (int i = 0; i < gl.numelt; i++) {
+    paramdef_t *p = gl.paramarray[i];
+    presec_ue_gnb_entry_t *e = &g_presec_ue_cfg.gnbs[i];
+    const char *pk = *gpd(p, ngp, "pk_gnb_sig")->strptr;
+    AssertFatal(pk && presec_hex_decode(pk, e->pk_sig, PRESEC_SIG_PK_LEN) == 0,
+                "PRESEC INIT FAIL: presec_keystore.gnbs[%d].pk_gnb_sig invalid\n",
+                i);
+    AssertFatal(presec_plmn_bcd(*gpd(p, ngp, "mcc")->iptr, *gpd(p, ngp, "mnc")->iptr, *gpd(p, ngp, "mnc_len")->iptr,
+                                e->cell.plmn)
+                    == 0,
+                "PRESEC INIT FAIL: presec_keystore.gnbs[%d] invalid PLMN\n",
+                i);
+    e->cell.tac = *gpd(p, ngp, "tac")->iptr;
+    e->cell.nci = (uint64_t)*gpd(p, ngp, "nci")->i64ptr;
+    e->cell.gnb_id = *gpd(p, ngp, "gnb_id")->iptr;
+    e->gnb_id_len = *gpd(p, ngp, "gnb_id_len")->iptr;
+    AssertFatal(e->gnb_id_len >= 22 && e->gnb_id_len <= 32 && (e->cell.nci >> (36 - e->gnb_id_len)) == e->cell.gnb_id,
+                "PRESEC INIT FAIL: presec_keystore.gnbs[%d] gNB-ID does not match NCI\n",
+                i);
+    char hex[2 * PRESEC_SIG_PK_LEN + 1];
+    presec_hex_encode(e->pk_sig, PRESEC_SIG_PK_LEN, hex);
+    LOG_I(NR_RRC,
+          "PRESEC key store gNB[%d]: gnb_id=%u (len %u) nci=0x%lx tac=%u pk_gNB_sig=%s\n",
+          i,
+          e->cell.gnb_id,
+          e->gnb_id_len,
+          e->cell.nci,
+          e->cell.tac,
+          hex);
+  }
+  g_presec_ue_cfg.n_gnbs = gl.numelt;
+  g_presec_ue_cfg.enabled = true;
+  LOG_I(NR_RRC, "PRESEC INIT OK enabled=1 gnbs=%d\n", g_presec_ue_cfg.n_gnbs);
+}
+
+const presec_ue_config_t *presec_ue_cfg(void)
+{
+  pthread_once(&g_presec_ue_once, presec_ue_load);
+  return &g_presec_ue_cfg;
+}
+
+void presec_ue_rrc_erase(presec_ue_rrc_t *p)
+{
+  presec_cleanse(&p->keys, sizeof(p->keys));
+  p->kpreas_valid = false;
+}

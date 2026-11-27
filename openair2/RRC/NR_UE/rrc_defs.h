@@ -42,6 +42,7 @@
 #include "common/utils/nr/nr_common.h"
 #include "notified_fifo.h"
 #include "RRC/NR_UE/nr_mac_rrc_types.h"
+#include "RRC/NR_UE/presec_ue.h"
 
 #define NB_CNX_UE 2//MAX_MANAGED_RG_PER_MOBILE
 #define NR_MAX_MEAS_OBJ 64
@@ -238,6 +239,7 @@ typedef struct NR_UE_RRC_INST_s {
   e_NR_IntegrityProtAlgorithm  integrityProtAlgorithm;
   long keyToUse;
   bool as_security_activated;
+  presec_ue_rrc_t presec; // presec (V13) RRC state
   /// Next Hop Chaining Count
   uint8_t nh[32];
   uint64_t nhcc;
