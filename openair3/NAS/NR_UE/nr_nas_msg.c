@@ -1318,6 +1318,13 @@ static void generateAuthenticationResp(nr_ue_nas_t *nas, as_nas_info_t *initialN
 
 /** @brief Send Authentication Failure message from the UE to the AMF to
  * indicate that authentication of the network has failed */
+/* T8: PRESEC_TS UE NAS_<msg>_<RX|TX> <monotonic_ns> ue<id> <bytes> */
+static void presec_ts_nas(const nr_ue_nas_t *nas, const char *dir, const uint8_t *pdu, size_t len)
+{
+  if (nas->presec_measure)
+    LOG_A(NAS, "PRESEC_TS UE NAS_%s_%s %lu ue%ld %zu\n", presec_nas_msg_name(pdu, len), dir, presec_monotonic_ns(), nas->UE_id, len);
+}
+
 /* ---------------- presec D10: pre-security rejects ---------------- */
 
 /* DL Registration / Authentication Reject without NAS security: verify Sig_Rej_DL / Tag_Rej_DL and
@@ -2006,6 +2013,7 @@ static void handle_pdu_session_accept(nr_ue_nas_t *nas, uint8_t *pdu_buffer, uin
 
 static void send_nas_uplink_data_req(nr_ue_nas_t *nas, const as_nas_info_t *initial_nas_msg)
 {
+  presec_ts_nas(nas, "TX", initial_nas_msg->nas_data, initial_nas_msg->length); /* T8 */
   MessageDef *msg = itti_alloc_new_message(TASK_NAS_NRUE, nas->UE_id, NAS_UPLINK_DATA_REQ);
   ul_info_transfer_req_t *req = &NAS_UPLINK_DATA_REQ(msg);
   req->UEid = nas->UE_id;
@@ -2993,6 +3001,7 @@ void *nas_nrue(void *args_p)
         }
 
         fgs_nas_msg_t msg_type = get_msg_type(pdu_buffer, pdu_length);
+        presec_ts_nas(nas, "RX", pdu_buffer, pdu_length); /* T8 */
         LOG_I(NAS,
               "[UE %ld] Received %s type %s with length %u\n",
               nas->UE_id,

@@ -553,6 +553,7 @@ static void nr_rrc_ue_prepare_RRCSetupRequest(NR_UE_RRC_INST_t *rrc)
 
   uint8_t buf[1024];
   int len = do_RRCSetupRequest(buf, sizeof(buf), rv, rrc->fiveG_S_TMSI);
+  presec_ue_ts("RRC_SETUP_REQ_TX", rrc->ue_id, len > 0 ? (size_t)len : 0); /* T8: = Msg3 content */
   /* presec: UE_RRC_ID = 39-bit randomValue (do_RRCSetupRequest uses rv[0..4], last bit unused) */
   rrc->presec.ue_rrc_id_valid = rrc->fiveG_S_TMSI == UINT64_MAX;
   rrc->presec.ue_rrc_id = presec_ue_rrc_id_from_bits(rv);
@@ -2466,6 +2467,7 @@ static void rrc_ue_generate_RRCSetupComplete(NR_UE_RRC_INST_t *rrc, const uint8_
      * In paging-triggered service resumption (TS 24.501 service request procedure), the Service Request NAS PDU
      * is therefore carried here as the initial NAS message in RRCSetupComplete. */
     nr_ue_nas_t *nas = get_ue_nas_info(rrc->ue_id);
+    nas->presec_measure = presec_ue_measure(); /* T8 */
     /* presec 4.5: hand TH0 (and TAC, pk_AMF_sig) to NAS before M0 is built, so M0 is final before TH1 */
     if (presec_ue_enabled()) {
       if (!rrc->presec.kpreas_valid || (rrc->pending_initial_nas.nas_data && rrc->pending_initial_nas.length > 0)) {
@@ -2532,6 +2534,9 @@ static void rrc_ue_generate_RRCSetupComplete(NR_UE_RRC_INST_t *rrc, const uint8_
                                  (const char*)initialNasMsg.nas_data,
                                  presec_ext_len ? presec_ext : NULL,
                                  presec_ext_len);
+
+  presec_ue_ts("NAS_REGREQ_TX", rrc->ue_id, initialNasMsg.length); /* T8: M0 inside RRCSetupComplete */
+  presec_ue_ts("RRC_SETUP_COMPLETE_TX", rrc->ue_id, size > 0 ? (size_t)size : 0);
 
   // Free dynamically allocated data (heap allocated in both SA and NSA)
   free(initialNasMsg.nas_data);
@@ -2718,6 +2723,7 @@ static int8_t nr_rrc_ue_decode_ccch(NR_UE_RRC_INST_t *rrc, const NRRrcMacCcchDat
 
        case NR_DL_CCCH_MessageType__c1_PR_rrcSetup:
          RRCLOG_I("[RAPROC] Logical Channel DL-CCCH (SRB0), Received NR_RRCSetup\n");
+         presec_ue_ts("RRC_SETUP_RX", rrc->ue_id, ind->sdu_size);
          nr_rrc_process_rrcsetup(rrc, dl_ccch_msg->message.choice.c1->choice.rrcSetup);
          rval = 0;
          break;

@@ -13,6 +13,7 @@
 // clang-format off
 #define PRESEC_UE_PARAMS_DESC { \
     {"enabled", "presec (V13) enabled\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
+    {"measure", "presec T8: PRESEC_TS timing lines (independent of enabled)\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
 }
 #define PRESEC_KEYSTORE_PARAMS_DESC { \
     {"pk_amf_sig", "AMF Ed25519 public key (hex)\n", 0, .strptr=NULL, .defstrval="", TYPE_STRING, 0}, \
@@ -30,15 +31,34 @@
 // clang-format on
 
 static presec_ue_config_t g_presec_ue_cfg;
+
+/* T8: crypto primitive timing -> PRESEC_TS UE CRYPTO_<op> <now_ns> - <elapsed_ns> */
+static void presec_ue_crypto_ts(const char *name, uint64_t elapsed_ns, void *ctx)
+{
+  (void)ctx;
+  LOG_A(NR_RRC, "PRESEC_TS UE CRYPTO_%s %lu - %lu\n", name, presec_monotonic_ns(), elapsed_ns);
+}
+
+void presec_ue_ts(const char *event, long ue_id, size_t bytes)
+{
+  if (g_presec_ue_cfg.measure)
+    LOG_A(NR_RRC, "PRESEC_TS UE %s %lu ue%ld %zu\n", event, presec_monotonic_ns(), ue_id, bytes);
+}
 static pthread_once_t g_presec_ue_once = PTHREAD_ONCE_INIT;
 
 static void presec_ue_load(void)
 {
   paramdef_t params[] = PRESEC_UE_PARAMS_DESC;
-  int enabled = 0;
+  int enabled = 0, measure = 0;
   params[0].iptr = &enabled;
+  params[1].iptr = &measure;
   memset(&g_presec_ue_cfg, 0, sizeof(g_presec_ue_cfg));
   config_get(config_get_if(), params, sizeofArray(params), "presec");
+  g_presec_ue_cfg.measure = measure != 0;
+  if (g_presec_ue_cfg.measure) {
+    presec_set_timing_cb(presec_ue_crypto_ts, NULL);
+    LOG_A(NR_RRC, "PRESEC MEASURE on (PRESEC_TS lines)\n");
+  }
   if (!enabled) {
     LOG_A(NR_RRC, "PRESEC INIT OK enabled=0\n");
     return;

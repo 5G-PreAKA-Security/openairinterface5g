@@ -17,6 +17,7 @@
 
 typedef struct presec_ue_config_s {
   bool enabled;
+  bool measure; /* T8: PRESEC_TS lines, independent of enabled */
   uint8_t pk_amf_sig[PRESEC_SIG_PK_LEN];
   int n_gnbs;
   presec_ue_gnb_entry_t gnbs[PRESEC_UE_MAX_GNBS];
@@ -30,6 +31,14 @@ static inline bool presec_ue_enabled(void)
 {
   return presec_ue_cfg()->enabled;
 }
+
+static inline bool presec_ue_measure(void)
+{
+  return presec_ue_cfg()->measure;
+}
+
+/* T8: PRESEC_TS UE <event> <monotonic_ns> ue<id> <bytes> (only with presec.measure = 1) */
+void presec_ue_ts(const char *event, long ue_id, size_t bytes);
 
 /* Per-UE RRC presec state (member of NR_UE_RRC_INST_t). */
 typedef struct presec_ue_rrc_s {

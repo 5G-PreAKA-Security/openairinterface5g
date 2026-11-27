@@ -84,6 +84,7 @@ typedef struct {
   nas_ue_pdu_tun_t pdu_tun[MAX_NUM_PSI];
   /* presec (V13): NAS bootstrap state of the current registration (OFF = standard) */
   presec_ue_nas_t presec;
+  bool presec_measure; /* T8: PRESEC_TS lines (set by RRC) */
 } nr_ue_nas_t;
 
 nr_ue_nas_t *get_ue_nas_info(module_id_t module_id);
