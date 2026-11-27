@@ -40,7 +40,7 @@ static void presec_ue_load(void)
   memset(&g_presec_ue_cfg, 0, sizeof(g_presec_ue_cfg));
   config_get(config_get_if(), params, sizeofArray(params), "presec");
   if (!enabled) {
-    LOG_I(NR_RRC, "PRESEC INIT OK enabled=0\n");
+    LOG_A(NR_RRC, "PRESEC INIT OK enabled=0\n");
     return;
   }
 
@@ -79,7 +79,7 @@ static void presec_ue_load(void)
                 i);
     char hex[2 * PRESEC_SIG_PK_LEN + 1];
     presec_hex_encode(e->pk_sig, PRESEC_SIG_PK_LEN, hex);
-    LOG_I(NR_RRC,
+    LOG_A(NR_RRC,
           "PRESEC key store gNB[%d]: gnb_id=%u (len %u) nci=0x%lx tac=%u pk_gNB_sig=%s\n",
           i,
           e->cell.gnb_id,
@@ -90,7 +90,7 @@ static void presec_ue_load(void)
   }
   g_presec_ue_cfg.n_gnbs = gl.numelt;
   g_presec_ue_cfg.enabled = true;
-  LOG_I(NR_RRC, "PRESEC INIT OK enabled=1 gnbs=%d\n", g_presec_ue_cfg.n_gnbs);
+  LOG_A(NR_RRC, "PRESEC INIT OK enabled=1 gnbs=%d\n", g_presec_ue_cfg.n_gnbs);
 }
 
 const presec_ue_config_t *presec_ue_cfg(void)

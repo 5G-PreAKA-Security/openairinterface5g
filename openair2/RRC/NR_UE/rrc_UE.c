@@ -417,7 +417,7 @@ static bool presec_sib1_allows_camping(NR_UE_RRC_INST_t *rrc, const NR_SIB1_t *s
   p->gnb = ok ? gnb : NULL;
   if (ok) {
     p->cell = cell;
-    RRCLOG_I("PRESEC SIB1_SIG OK gnb_id=%u nci=0x%lx tac=%u\n", cell.gnb_id, cell.nci, cell.tac);
+    RRCLOG_A("PRESEC SIB1_SIG OK gnb_id=%u nci=0x%lx tac=%u\n", cell.gnb_id, cell.nci, cell.tac);
   } else {
     RRCLOG_E("PRESEC SIB1_SIG_FAIL %s (nci=0x%lx): not camping on this cell\n", why, rrc->cell_identity);
   }
@@ -452,7 +452,7 @@ static bool presec_process_rrcsetup(NR_UE_RRC_INST_t *rrc, const NR_RRCSetup_t *
     return false;
   }
   p->kpreas_valid = true;
-  RRCLOG_I("PRESEC RRCSETUP_SIG OK ue_rrc_id=0x%lx (KpreAS, TH0 derived)\n", p->ue_rrc_id);
+  RRCLOG_A("PRESEC RRCSETUP_SIG OK ue_rrc_id=0x%lx (KpreAS, TH0 derived)\n", p->ue_rrc_id);
   return true;
 }
 
@@ -2427,7 +2427,7 @@ static void rrc_ue_generate_RRCSetupComplete(NR_UE_RRC_INST_t *rrc, const uint8_
                                                 presec_ext,
                                                 sizeof(presec_ext));
     AssertFatal(presec_ext_len > 0, "PRESEC RRC_COMPLETE_TAG FAIL\n");
-    RRCLOG_I("PRESEC RRC_COMPLETE_TAG OK (M0 %u B, ext %zu B)\n", initialNasMsg.length, presec_ext_len);
+    RRCLOG_A("PRESEC RRC_COMPLETE_TAG OK (M0 %u B, ext %zu B)\n", initialNasMsg.length, presec_ext_len);
   }
 
   // Encode RRCSetupComplete
@@ -2808,7 +2808,7 @@ static void nr_rrc_ue_process_securityModeCommand(NR_UE_RRC_INST_t *rrc,
   if (rrc->presec.kpreas_valid) {
     presec_ue_rrc_erase(&rrc->presec);
     rrc->presec.as_active = true;
-    RRCLOG_I("PRESEC AS_SECURITY_ACTIVE OK (KpreAS erased)\n");
+    RRCLOG_A("PRESEC AS_SECURITY_ACTIVE OK (KpreAS erased)\n");
   }
 
   /* after encoding SecurityModeComplete we activate both ciphering and integrity */
@@ -3079,7 +3079,7 @@ static int nr_rrc_ue_decode_dcch(NR_UE_RRC_INST_t *rrc,
                 RRCLOG_E("PRESEC DL_INFO_MAC_FAIL %s: NAS message dropped\n", why);
                 break;
               }
-              RRCLOG_D("PRESEC DL_INFO_MAC OK\n");
+              RRCLOG_A("PRESEC DL_INFO_MAC OK\n");
             }
             if (dedicatedNAS_Message) {
               MessageDef *ittiMsg = itti_alloc_new_message(TASK_RRC_NRUE, rrc->ue_id, NAS_DOWNLINK_DATA_IND);
@@ -3132,7 +3132,7 @@ static void nr_rrc_ue_send_ul_information_transfer_nas(NR_UE_RRC_INST_t *rrc, ui
                                            presec_ext,
                                            sizeof(presec_ext));
     AssertFatal(presec_ext_len > 0, "PRESEC UL_INFO_MAC FAIL\n");
-    RRCLOG_D("PRESEC UL_INFO_MAC OK\n");
+    RRCLOG_A("PRESEC UL_INFO_MAC OK\n");
   }
   const int enc_bytes =
       do_NR_ULInformationTransfer(&buffer, nas_length, nas_pdu, presec_ext_len ? presec_ext : NULL, presec_ext_len);
