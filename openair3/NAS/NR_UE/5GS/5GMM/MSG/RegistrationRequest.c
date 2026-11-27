@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include "T.h"
 #include "nas_log.h"
+#include "TLVEncoder.h"
 
 #define IEI_NULL 0x00
 
@@ -82,6 +83,28 @@ int encode_registration_request(const registration_request_msg *registration_req
       return encode_result;
     else
       encoded += encode_result;
+  }
+
+  /* presec (V13) IEs: after all standard IEs, in the order 0x7C, 0x7D, 0x7E */
+  const struct {
+    uint32_t bit;
+    uint8_t iei;
+    const uint8_t *val;
+    uint16_t len;
+  } presec_ies[] = {
+      {REGISTRATION_REQUEST_PRESEC_UE_NAS_PUBLIC_KEY_PRESENT,
+       PRESEC_NAS_IEI_PK,
+       registration_request->presec_ue_nas_public_key,
+       PRESEC_ECDH_PK_LEN},
+      {REGISTRATION_REQUEST_PRESEC_UE_NAS_NONCE_PRESENT, PRESEC_NAS_IEI_NONCE, registration_request->presec_ue_nas_nonce, PRESEC_NONCE_LEN},
+      {REGISTRATION_REQUEST_PRESEC_TH0_PRESENT, PRESEC_NAS_IEI_TH0, registration_request->presec_th0, PRESEC_HASH_LEN},
+  };
+  for (size_t i = 0; i < sizeof(presec_ies) / sizeof(presec_ies[0]); i++) {
+    if (!(registration_request->presencemask & presec_ies[i].bit))
+      continue;
+    if ((encode_result = presec_nas_encode_tlve(presec_ies[i].iei, presec_ies[i].val, presec_ies[i].len, buffer + encoded, len - encoded)) < 0)
+      return TLV_ENCODE_BUFFER_TOO_SHORT;
+    encoded += encode_result;
   }
 
   // TODO, Encoding optional fields

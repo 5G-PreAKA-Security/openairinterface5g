@@ -12,6 +12,7 @@
 #include <stdint.h>
 
 #include "nas_log.h"
+#include "TLVEncoder.h"
 
 #include "FGSAuthenticationResponse.h"
 
@@ -30,6 +31,17 @@ int encode_fgs_authentication_response(const fgs_authentication_response_msg *au
     return encode_result;
   else
     encoded += encode_result;
+
+  if (authentication_response->presec_auth_tag_present) {
+    if ((encode_result = presec_nas_encode_tlve(PRESEC_NAS_IEI_CRYPTO,
+                                                authentication_response->presec_auth_tag,
+                                                PRESEC_TAG_LEN,
+                                                buffer + encoded,
+                                                len - encoded))
+        < 0)
+      return TLV_ENCODE_BUFFER_TOO_SHORT;
+    encoded += encode_result;
+  }
 
   return encoded;
 }

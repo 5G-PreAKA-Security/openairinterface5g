@@ -13,6 +13,7 @@
 #include "SecurityHeaderType.h"
 #include "MessageType.h"
 #include "AuthenticationResponseParameter.h"
+#include "PreSecIEs.h"
 
 #ifndef FGS_AUTHENTICATION_RESPONSE_H_
 #define FGS_AUTHENTICATION_RESPONSE_H_
@@ -29,6 +30,9 @@
 typedef struct fgs_authentication_response_msg_tag {
   /* Mandatory fields */
   AuthenticationResponseParameter authenticationresponseparameter;
+  /* presec (V13), not in TS 24.501: TLV-E 0x7F AuthTag_UE_2, always the last IE */
+  bool presec_auth_tag_present;
+  uint8_t presec_auth_tag[PRESEC_TAG_LEN];
 } fgs_authentication_response_msg;
 
 int encode_fgs_authentication_response(const fgs_authentication_response_msg *authentication_response,

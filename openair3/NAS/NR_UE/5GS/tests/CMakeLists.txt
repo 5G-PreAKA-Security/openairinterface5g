@@ -14,3 +14,10 @@ target_link_libraries(nas_lib_test PRIVATE
 target_include_directories(nas_lib_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
+
+# presec (V13) T4: presec NAS IEs reproduce the shared vector messages
+add_executable(presec_nas_ies_test presec_nas_ies_test.c)
+add_dependencies(tests presec_nas_ies_test)
+add_test(NAME presec_nas_ies_test COMMAND presec_nas_ies_test)
+target_link_libraries(presec_nas_ies_test PRIVATE nr_nas nas_utils)
+target_include_directories(presec_nas_ies_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${OPENAIR3_DIR}/presec/tests)

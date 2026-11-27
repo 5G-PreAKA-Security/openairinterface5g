@@ -13,6 +13,7 @@
 #include "MessageType.h"
 #include "NasKeySetIdentifier.h"
 #include "NrUESecurityCapability.h"
+#include "PreSecIEs.h"
 #include "SecurityHeaderType.h"
 #include "FGCNasMessageContainer.h"
 
@@ -42,6 +43,10 @@
 # define REGISTRATION_REQUEST_5GS_UPDATE_TYPE_PRESENT                         (1<<19)
 # define REGISTRATION_REQUEST_NAS_MESSAGE_CONTAINER_PRESENT                   (1<<20)
 # define REGISTRATION_REQUEST_EPS_BEARER_CONTEXT_STATUS_PRESENT               (1<<21)
+/* presec (V13), not in TS 24.501: TLV-E 0x7C / 0x7D / 0x7E, encoded after all standard IEs */
+# define REGISTRATION_REQUEST_PRESEC_UE_NAS_PUBLIC_KEY_PRESENT                (1<<22)
+# define REGISTRATION_REQUEST_PRESEC_UE_NAS_NONCE_PRESENT                     (1<<23)
+# define REGISTRATION_REQUEST_PRESEC_TH0_PRESENT                              (1<<24)
 
 typedef enum registration_request_iei_tag {
   REGISTRATION_REQUEST_NON_CURRENT_NATIVE_NAS_KEYSET_IEI     = 0xC0, /* 0xC- = 192- */
@@ -86,6 +91,10 @@ typedef struct registration_request_msg_tag {
   uint32_t presencemask;
   FGMMCapability fgmmcapability;
   NrUESecurityCapability nruesecuritycapability;
+  /* presec (V13) */
+  uint8_t presec_ue_nas_public_key[PRESEC_ECDH_PK_LEN];
+  uint8_t presec_ue_nas_nonce[PRESEC_NONCE_LEN];
+  uint8_t presec_th0[PRESEC_HASH_LEN];
 } registration_request_msg;
 
 int decode_registration_request(registration_request_msg *registrationrequest, const uint8_t *buffer, uint32_t len);

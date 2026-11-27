@@ -7,6 +7,7 @@ add_library(fgs_5gmm_ies_lib OBJECT
   NrUESecurityCapability.c
   FGCNasMessageContainer.c
   SORTransparentContainer.c
+  PreSecIEs.c
 )
 
 target_link_libraries(fgs_5gmm_ies_lib
