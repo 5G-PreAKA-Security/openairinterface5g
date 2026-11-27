@@ -641,6 +641,10 @@ static void nr_rrc_process_sib1(NR_UE_RRC_INST_t *rrc, NR_UE_RRC_SI_INFO *SI_inf
   if(g_log->log_component[NR_RRC].level >= OAILOG_DEBUG)
     xer_fprint(stdout, &asn_DEF_NR_SIB1, (const void *) sib1);
   RRCLOG_A("SIB1 decoded\n");
+  if (!rrc->presec.ts_sib1_done) { /* T8: start of the UE end-to-end intervals (before the presec SIB1 check) */
+    rrc->presec.ts_sib1_done = true;
+    presec_ue_ts("SIB1_RX", rrc->ue_id, 0);
+  }
 
   plmn_id_t *plmn_id = malloc_or_fail(sizeof(plmn_id_t));
 

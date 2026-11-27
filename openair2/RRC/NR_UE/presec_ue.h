@@ -52,6 +52,7 @@ typedef struct presec_ue_rrc_s {
   uint64_t sib1_nci_seen;
   bool sib1_seen_result;
   bool sib1_seen_valid;
+  bool ts_sib1_done; /* T8: SIB1_RX logged (first SIB1 of this UE run only) */
   /* RRC connection (4.3-4.10) */
   uint64_t ue_rrc_id;    /* randomValue of the last RRCSetupRequest */
   bool ue_rrc_id_valid;  /* false if the last RRCSetupRequest used ng-5G-S-TMSI-Part1 (GUTI path, out of scope) */
