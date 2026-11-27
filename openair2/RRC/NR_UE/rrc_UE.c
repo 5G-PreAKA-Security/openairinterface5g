@@ -532,6 +532,10 @@ static bool presec_process_rrcsetup(NR_UE_RRC_INST_t *rrc, const NR_RRCSetup_t *
     return false;
   }
   p->kpreas_valid = true;
+  if (presec_ue_test_hook(PRESEC_TH_TH0_WRONG_RNTI)) { /* T9: TH0 with a wrong RNTI -> M0 / TH1 differ from the gNB */
+    presec_th0(&p->gnb->cell, (uint16_t)(rrc->rnti ^ 1), p->ue_rrc_id, p->keys.th0);
+    RRCLOG_W("PRESEC TEST_HOOK th0_wrong_rnti: TH0 computed with RNTI 0x%04x\n", rrc->rnti ^ 1);
+  }
   RRCLOG_A("PRESEC RRCSETUP_SIG OK ue_rrc_id=0x%lx (KpreAS, TH0 derived)\n", p->ue_rrc_id);
   return true;
 }
@@ -2472,6 +2476,7 @@ static void rrc_ue_generate_RRCSetupComplete(NR_UE_RRC_INST_t *rrc, const uint8_
      * is therefore carried here as the initial NAS message in RRCSetupComplete. */
     nr_ue_nas_t *nas = get_ue_nas_info(rrc->ue_id);
     nas->presec_measure = presec_ue_measure(); /* T8 */
+    nas->presec_test_hooks = presec_ue_cfg()->test_hooks; /* T9 */
     /* presec 4.5: hand TH0 (and TAC, pk_AMF_sig) to NAS before M0 is built, so M0 is final before TH1 */
     if (presec_ue_enabled()) {
       if (!rrc->presec.kpreas_valid || (rrc->pending_initial_nas.nas_data && rrc->pending_initial_nas.length > 0)) {
@@ -2524,6 +2529,10 @@ static void rrc_ue_generate_RRCSetupComplete(NR_UE_RRC_INST_t *rrc, const uint8_
                                                 presec_ext,
                                                 sizeof(presec_ext));
     AssertFatal(presec_ext_len > 0, "PRESEC RRC_COMPLETE_TAG FAIL\n");
+    if (presec_ue_test_hook(PRESEC_TH_CORRUPT_RRC_COMPLETE_TAG)) { /* T9: tag is the last TLV field */
+      presec_ext[presec_ext_len - 1] ^= 0x01;
+      RRCLOG_W("PRESEC TEST_HOOK corrupt_rrc_complete_tag: AuthTag_RRC_Complete corrupted\n");
+    }
     RRCLOG_A("PRESEC RRC_COMPLETE_TAG OK (M0 %u B, ext %zu B)\n", initialNasMsg.length, presec_ext_len);
   }
 

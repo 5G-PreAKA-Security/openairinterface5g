@@ -14,6 +14,7 @@
 #define PRESEC_UE_PARAMS_DESC { \
     {"enabled", "presec (V13) enabled\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
     {"measure", "presec T8: PRESEC_TS timing lines (independent of enabled)\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
+    {"test_hook", "presec T9: negative-test hooks (comma list), never in normal operation\n", 0, .strptr=NULL, .defstrval="", TYPE_STRING, 0}, \
 }
 #define PRESEC_KEYSTORE_PARAMS_DESC { \
     {"pk_amf_sig", "AMF Ed25519 public key (hex)\n", 0, .strptr=NULL, .defstrval="", TYPE_STRING, 0}, \
@@ -50,11 +51,18 @@ static void presec_ue_load(void)
 {
   paramdef_t params[] = PRESEC_UE_PARAMS_DESC;
   int enabled = 0, measure = 0;
+  char *hooks = NULL;
+  const char *bad = NULL;
   params[0].iptr = &enabled;
   params[1].iptr = &measure;
+  params[2].strptr = &hooks;
   memset(&g_presec_ue_cfg, 0, sizeof(g_presec_ue_cfg));
   config_get(config_get_if(), params, sizeofArray(params), "presec");
   g_presec_ue_cfg.measure = measure != 0;
+  g_presec_ue_cfg.test_hooks = presec_ue_test_hooks_parse(hooks, &bad);
+  AssertFatal(!bad, "PRESEC INIT FAIL: unknown presec.test_hook '%s'\n", bad);
+  if (g_presec_ue_cfg.test_hooks)
+    LOG_W(NR_RRC, "PRESEC TEST_HOOK active: %s (negative test, never in normal operation)\n", hooks);
   if (g_presec_ue_cfg.measure) {
     presec_set_timing_cb(presec_ue_crypto_ts, NULL);
     LOG_A(NR_RRC, "PRESEC MEASURE on (PRESEC_TS lines)\n");

@@ -267,6 +267,16 @@ int main(void)
     presec_ue_nas_erase(&ns);
   }
 
+  /* T9 test hook parser */
+  {
+    const char *bad = NULL;
+    CHECK("hooks: empty -> 0", presec_ue_test_hooks_parse("", &bad) == 0 && !bad);
+    CHECK("hooks: NULL -> 0", presec_ue_test_hooks_parse(NULL, &bad) == 0 && !bad);
+    CHECK("hooks: list", presec_ue_test_hooks_parse("th0_wrong_rnti,smc_reject", &bad)
+                             == (PRESEC_TH_TH0_WRONG_RNTI | PRESEC_TH_SMC_REJECT) && !bad);
+    CHECK("hooks: unknown name refused", presec_ue_test_hooks_parse("th0_wrong_rnti,typo", &bad) == 0 && bad);
+  }
+
   printf("%d/%d checks passed\n", checks - failures, checks);
   (void)why;
   return failures == 0 ? 0 : 1;

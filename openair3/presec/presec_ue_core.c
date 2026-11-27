@@ -437,3 +437,38 @@ int presec_ue_rrc_release_check(const presec_ue_gnb_entry_t *gnb,
     *why = "Tag_RRCRel invalid";
   return ok;
 }
+
+/* ---------------- T9 test hooks ---------------- */
+unsigned presec_ue_test_hooks_parse(const char *list, const char **bad)
+{
+  static const struct {
+    const char *name;
+    unsigned bit;
+  } hooks[] = {
+      {"corrupt_rrc_complete_tag", PRESEC_TH_CORRUPT_RRC_COMPLETE_TAG},
+      {"th0_wrong_rnti", PRESEC_TH_TH0_WRONG_RNTI},
+      {"corrupt_authresp_tag", PRESEC_TH_CORRUPT_AUTHRESP_TAG},
+      {"auth_failure", PRESEC_TH_AUTH_FAILURE},
+      {"smc_reject", PRESEC_TH_SMC_REJECT},
+  };
+  unsigned bits = 0;
+  const char *p = list;
+  *bad = NULL;
+  while (p && *p) {
+    const char *e = strchr(p, ',');
+    size_t n = e ? (size_t)(e - p) : strlen(p);
+    size_t i;
+    int found = 0;
+    for (i = 0; i < sizeof(hooks) / sizeof(hooks[0]); i++)
+      if (strlen(hooks[i].name) == n && strncmp(hooks[i].name, p, n) == 0) {
+        bits |= hooks[i].bit;
+        found = 1;
+      }
+    if (!found && n > 0) {
+      *bad = p;
+      return 0;
+    }
+    p = e ? e + 1 : NULL;
+  }
+  return bits;
+}

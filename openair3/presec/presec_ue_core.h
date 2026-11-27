@@ -87,6 +87,15 @@ size_t presec_ue_ul_info_ext(const uint8_t kpreas[PRESEC_KEY_LEN],
 /* 39-bit randomValue as sent in RRCSetupRequest (5 bytes, 1 unused bit at the end). */
 uint64_t presec_ue_rrc_id_from_bits(const uint8_t buf[5]);
 
+/* ---------------- T9 test hooks (presec.test_hook, never set in normal operation) ---------------- */
+#define PRESEC_TH_CORRUPT_RRC_COMPLETE_TAG (1u << 0) /* flip a bit of AuthTag_RRC_Complete */
+#define PRESEC_TH_TH0_WRONG_RNTI (1u << 1) /* TH0 computed with RNTI ^ 1 */
+#define PRESEC_TH_CORRUPT_AUTHRESP_TAG (1u << 2) /* flip a bit of AuthTag_UE_2 */
+#define PRESEC_TH_AUTH_FAILURE (1u << 3) /* answer the AuthReq with Authentication Failure (MAC failure) */
+#define PRESEC_TH_SMC_REJECT (1u << 4) /* answer the SMC with Security Mode Reject */
+/* comma-separated hook names -> bits; unknown names set *bad (fail closed: refuse to start) */
+unsigned presec_ue_test_hooks_parse(const char *list, const char **bad);
+
 /* ---------------- UE NAS (spec 4.7, 4.11, 4.13, 4.14) ---------------- */
 
 /* Stages of the presec NAS bootstrap; each step requires the previous one. */

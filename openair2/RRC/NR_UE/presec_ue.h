@@ -18,6 +18,7 @@
 typedef struct presec_ue_config_s {
   bool enabled;
   bool measure; /* T8: PRESEC_TS lines, independent of enabled */
+  unsigned test_hooks; /* T9: PRESEC_TH_* (presec_ue_core.h), 0 in normal operation */
   uint8_t pk_amf_sig[PRESEC_SIG_PK_LEN];
   int n_gnbs;
   presec_ue_gnb_entry_t gnbs[PRESEC_UE_MAX_GNBS];
@@ -30,6 +31,11 @@ const presec_ue_config_t *presec_ue_cfg(void);
 static inline bool presec_ue_enabled(void)
 {
   return presec_ue_cfg()->enabled;
+}
+
+static inline bool presec_ue_test_hook(unsigned bit)
+{
+  return (presec_ue_cfg()->test_hooks & bit) != 0;
 }
 
 static inline bool presec_ue_measure(void)

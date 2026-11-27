@@ -1305,6 +1305,10 @@ static void generateAuthenticationResp(nr_ue_nas_t *nas, as_nas_info_t *initialN
       return;
     }
     mm_msg->presec_auth_tag_present = true;
+    if (nas->presec_test_hooks & PRESEC_TH_CORRUPT_AUTHRESP_TAG) { /* T9 */
+      mm_msg->presec_auth_tag[0] ^= 0x01;
+      LOG_W(NAS, "PRESEC TEST_HOOK corrupt_authresp_tag: AuthTag_UE_2 corrupted\n");
+    }
     size += PRESEC_NAS_TLVE_HDR_LEN + PRESEC_TAG_LEN;
     free(initialNasMsg->nas_data);
     initialNasMsg->nas_data = malloc_or_fail(size * sizeof(*initialNasMsg->nas_data));
@@ -1410,6 +1414,11 @@ static void handle_fgmm_authentication_request(nr_ue_nas_t *nas, as_nas_info_t *
       return;
     }
     LOG_A(NAS, "PRESEC AUTHREQ_SIG OK (TH2, KpreNAS derived, sk_ue_eph_nas erased)\n");
+    if (nas->presec_test_hooks & PRESEC_TH_AUTH_FAILURE) { /* T9: tagged Authentication Failure instead of the response */
+      LOG_W(NAS, "PRESEC TEST_HOOK auth_failure: sending Authentication Failure (MAC failure)\n");
+      generateAuthenticationFailure(nas, initialNasMsg, MAC_failure);
+      return;
+    }
   }
 
   fgs_authentication_request_t msg = {0};
@@ -1634,6 +1643,11 @@ static void generateSecurityModeReject(nr_ue_nas_t *nas, as_nas_info_t *initialN
 
 static void handle_security_mode_command(nr_ue_nas_t *nas, as_nas_info_t *initialNasMsg, uint8_t *pdu, int pdu_length)
 {
+  if (nas->presec_test_hooks & PRESEC_TH_SMC_REJECT) { /* T9: tagged Security Mode Reject */
+    LOG_W(NAS, "PRESEC TEST_HOOK smc_reject: sending Security Mode Reject\n");
+    generateSecurityModeReject(nas, initialNasMsg, Security_mode_rejected_unspecified);
+    return;
+  }
   /* Handle security mode command: must be authenticated, especially if no security
     context has been previously established. */
   uint8_t recv_mac[4];
