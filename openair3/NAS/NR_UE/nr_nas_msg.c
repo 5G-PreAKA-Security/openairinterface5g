@@ -1401,11 +1401,14 @@ static void handle_fgmm_authentication_request(nr_ue_nas_t *nas, as_nas_info_t *
 {
   LOG_D(NAS, "Received NAS Authentication Request\n");
 
-  /* presec 4.11: verify Sig_AMF_NAS before the standard 5G-AKA processing; fail closed (drop, no response) */
+  /* presec 4.11: verify Sig_AMF_NAS before the standard 5G-AKA processing. A request that fails the check or
+   * comes out of sequence is ignored without a response and without changing the presec state (as unprotected
+   * rejects are, D10), so a forged / replayed AuthReq cannot block the genuine one (user decision 2026-12-04).
+   * Only an internal failure after a valid signature (-2) fails the attempt. */
   if (nas->presec.stage != PRESEC_UE_NAS_OFF) {
     presec_nas_authreq_t pa;
     const char *why = "";
-    int ok = 0;
+    int rc = -1;
     if (presec_nas_scan_authreq(buffer->buf, buffer->len, &pa) != 0)
       why = "malformed presec IEs";
     else if (!pa.has_mode || !pa.has_pk || !pa.has_nonce || !pa.has_sig)
@@ -1413,10 +1416,14 @@ static void handle_fgmm_authentication_request(nr_ue_nas_t *nas, as_nas_info_t *
     else if (pa.mode != PRESEC_NAS_MODE_BOOTSTRAP)
       why = "unsupported presec mode";
     else
-      ok = presec_ue_nas_authreq(&nas->presec, buffer->buf, pa.m1_len, pa.pk, pa.nonce, pa.sig, &why) == 0;
-    if (!ok) {
-      LOG_E(NAS, "PRESEC AUTHREQ_SIG_FAIL %s: Authentication Request dropped\n", why);
+      rc = presec_ue_nas_authreq(&nas->presec, buffer->buf, pa.m1_len, pa.pk, pa.nonce, pa.sig, &why);
+    if (rc == -2) {
+      LOG_E(NAS, "PRESEC AUTHREQ_SIG_FAIL %s: registration attempt failed\n", why);
       presec_ue_nas_fail(&nas->presec);
+      return;
+    }
+    if (rc != 0) {
+      LOG_E(NAS, "PRESEC AUTHREQ_SIG_FAIL %s: Authentication Request ignored (presec state unchanged)\n", why);
       return;
     }
     LOG_A(NAS, "PRESEC AUTHREQ_SIG OK (TH2, KpreNAS derived, sk_ue_eph_nas erased)\n");

@@ -148,6 +148,14 @@ int main(void)
       CHECK("nas: AuthReq other AMF eph key rejected",
             presec_ue_nas_authreq(&c, PV_m1_full, m1_len, PV_pk_ue_eph_nas, PV_nonce_amf_nas, PV_sig_amf_nas, &why)
                 != 0);
+      /* a rejected request leaves the state unchanged: the genuine one is still accepted afterwards */
+      c = ns;
+      CHECK("nas: forged AuthReq -> -1 (ignored)",
+            presec_ue_nas_authreq(&c, PV_m1_full, m1_len, PV_pk_amf_eph_nas, PV_nonce_amf_nas, sigbad, &why) == -1);
+      CHECK("nas: state unchanged after the forged AuthReq", memcmp(&c, &ns, sizeof(c)) == 0);
+      CHECK("nas: genuine AuthReq accepted after the forged one",
+            presec_ue_nas_authreq(&c, PV_m1_full, m1_len, PV_pk_amf_eph_nas, PV_nonce_amf_nas, PV_sig_amf_nas, &why)
+                == 0 && memcmp(c.kprenas, PV_kprenas, 32) == 0);
       presec_cleanse(&c, sizeof(c));
     }
 
@@ -160,9 +168,10 @@ int main(void)
       static const uint8_t zero[32];
       CHECK("nas: sk_ue_eph_nas erased", memcmp(ns.sk_ue, zero, 32) == 0);
     }
-    CHECK("nas: AuthReq replay rejected (stage)",
+    CHECK("nas: AuthReq replay rejected (stage) -> -1 (ignored)",
           presec_ue_nas_authreq(&ns, PV_m1_full, m1_len, PV_pk_amf_eph_nas, PV_nonce_amf_nas, PV_sig_amf_nas, &why)
-              != 0);
+              == -1);
+    CHECK("nas: replay leaves stage and TH2 unchanged", ns.stage == PRESEC_UE_NAS_AUTH_OK && memcmp(ns.th, PV_th2, 32) == 0);
     CHECK("nas: AuthTag_UE_2 == vector",
           presec_ue_nas_authresp(&ns, PV_m2, sizeof(PV_m2), tag2) == 0 && memcmp(tag2, PV_auth_tag_ue_2, 16) == 0
               && memcmp(ns.th, PV_th3, 32) == 0);

@@ -256,7 +256,7 @@ int presec_ue_nas_authreq(presec_ue_nas_t *s,
   presec_cleanse(s->sk_ue, sizeof(s->sk_ue)); /* single use (4.11) */
   if (!ok) {
     *why = "crypto failure (DH_NAS / KpreNAS)";
-    return -1;
+    return -2; /* the ephemeral key is erased: this registration attempt cannot continue */
   }
   memcpy(s->th, th2, PRESEC_HASH_LEN);
   memcpy(s->th2, th2, PRESEC_HASH_LEN);

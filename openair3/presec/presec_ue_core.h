@@ -136,7 +136,10 @@ void presec_ue_nas_start(presec_ue_nas_t *s,
 int presec_ue_nas_m0_keys(presec_ue_nas_t *s, const uint8_t *sk, const uint8_t *nonce);
 /* 4.5: TH1 = H(enc(M0_bytes, TH0)) over the encoded Registration Request. */
 int presec_ue_nas_m0_sent(presec_ue_nas_t *s, const uint8_t *m0, size_t m0_len);
-/* 4.11: TH2 over M1_bytes, verify Sig_AMF_NAS, DH_NAS, KpreNAS; erase sk_ue_eph_nas. Returns 0 if OK. */
+/* 4.11: TH2 over M1_bytes, verify Sig_AMF_NAS, DH_NAS, KpreNAS; erase sk_ue_eph_nas. Returns 0 if OK,
+ * -1 if the request is rejected (out of sequence, TH2 / Sig_AMF_NAS invalid): the state is unchanged, so the
+ * caller ignores it and a genuine (re)transmission can still be accepted; -2 on an internal failure after a valid
+ * signature (DH_NAS / KpreNAS): the ephemeral key is erased and the caller must fail the attempt. */
 int presec_ue_nas_authreq(presec_ue_nas_t *s,
                           const uint8_t *m1,
                           size_t m1_len,
