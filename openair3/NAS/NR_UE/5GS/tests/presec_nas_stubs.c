@@ -18,7 +18,10 @@
     abort();                                             \
   }
 
+PRESEC_STUB(f1)
+PRESEC_STUB(f1star)
 PRESEC_STUB(f2345)
+PRESEC_STUB(f5star)
 PRESEC_STUB(get_softmodem_params)
 PRESEC_STUB(nr_construct_5g_s_tmsi)
 PRESEC_STUB(nr_sdap_qos_rule_add)

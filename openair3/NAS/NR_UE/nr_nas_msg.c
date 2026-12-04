@@ -35,6 +35,7 @@
 #include "fgmm_identity_request.h"
 #include "T.h"
 #include "aka_functions.h"
+#include "nr_aka_autn.h"
 #include "assertions.h"
 #include "common/utils/ds/byte_array.h"
 #include "commonDef.h"
@@ -1374,7 +1375,7 @@ static void presec_add_ul_reject_tag(nr_ue_nas_t *nas, as_nas_info_t *m, const c
   LOG_A(NAS, "PRESEC REJECT_PROTECT OK %s (Tag_Rej_UL)\n", what);
 }
 
-static void generateAuthenticationFailure(nr_ue_nas_t *nas, as_nas_info_t *initialNasMsg, cause_id_t cause)
+static void generateAuthenticationFailure(nr_ue_nas_t *nas, as_nas_info_t *initialNasMsg, cause_id_t cause, uint8_t *auts)
 {
   int size = sizeof(fgmm_msg_header_t);
   fgmm_nas_message_plain_t plain = {0};
@@ -1386,6 +1387,11 @@ static void generateAuthenticationFailure(nr_ue_nas_t *nas, as_nas_info_t *initi
   fgmm_auth_failure_t *mm_msg = &plain.mm_msg.fgmm_auth_failure;
   mm_msg->cause = cause;
   size += 1;
+  // Authentication failure parameter (AUTS), mandatory with cause #21 synch failure (TS 24.501 8.2.4.2)
+  if (cause == Synch_failure && auts) {
+    mm_msg->authentication_failure_param = (byte_array_t){.buf = auts, .len = NR_AKA_AUTS_LEN};
+    size += 2 + NR_AKA_AUTS_LEN;
+  }
   initialNasMsg->nas_data = malloc_or_fail(size * sizeof(*initialNasMsg->nas_data));
   initialNasMsg->length = mm_msg_encode(&plain, initialNasMsg->nas_data, size);
   presec_add_ul_reject_tag(nas, initialNasMsg, "Authentication Failure"); /* presec D10 */
@@ -1416,7 +1422,7 @@ static void handle_fgmm_authentication_request(nr_ue_nas_t *nas, as_nas_info_t *
     LOG_A(NAS, "PRESEC AUTHREQ_SIG OK (TH2, KpreNAS derived, sk_ue_eph_nas erased)\n");
     if (nas->presec_test_hooks & PRESEC_TH_AUTH_FAILURE) { /* T9: tagged Authentication Failure instead of the response */
       LOG_W(NAS, "PRESEC TEST_HOOK auth_failure: sending Authentication Failure (MAC failure)\n");
-      generateAuthenticationFailure(nas, initialNasMsg, MAC_failure);
+      generateAuthenticationFailure(nas, initialNasMsg, MAC_failure, NULL);
       return;
     }
   }
@@ -1438,6 +1444,30 @@ static void handle_fgmm_authentication_request(nr_ue_nas_t *nas, as_nas_info_t *
     return;
   }
   size += decoded;
+
+  /* Standard AUTN verification by the USIM (TS 33.102 6.3.3, TS 33.501 6.1.3.2, TS 24.501 5.4.1.3.5),
+   * missing in upstream OAI. Same code in baseline and presec mode (presec: after Sig_AMF_NAS). Done before
+   * the ngKSI is stored, so a rejected request leaves no state behind. Layout used by derive_ue_keys():
+   * ABBA length 2, RAND IE (0x21) at 7, AUTN IE (0x20, length 16) at 24. */
+  {
+    const uint8_t *b = buffer->buf;
+    if (buffer->len < 42 || b[4] != 2 || b[7] != 0x21 || b[24] != 0x20 || b[25] != 16) {
+      LOG_E(NAS, "AKA_AUTN_FAIL unexpected Authentication Request layout (RAND / AUTN): ignored\n");
+      return;
+    }
+    uint8_t auts[NR_AKA_AUTS_LEN];
+    nr_aka_autn_result_t ar = nr_aka_check_autn(nas->uicc->key, nas->uicc->opc, b + 8, b + 26, nas->uicc->sqn, auts);
+    if (ar != NR_AKA_AUTN_OK) {
+      cause_id_t c = ar == NR_AKA_AUTN_MAC_FAILURE ? MAC_failure
+                     : ar == NR_AKA_AUTN_NON_5G   ? Non_5G_authentication_unacceptable
+                                                  : Synch_failure;
+      LOG_E(NAS, "AKA_AUTN_FAIL %s: sending Authentication Failure\n", nr_aka_autn_result_str(ar));
+      generateAuthenticationFailure(nas, initialNasMsg, c, ar == NR_AKA_AUTN_SYNC_FAILURE ? auts : NULL);
+      return;
+    }
+    LOG_A(NAS, "AKA_AUTN OK (MAC, separation bit, SQN fresh)\n");
+  }
+
   if (!nas->ksi) {
     nas->ksi = malloc_or_fail(sizeof(*nas->ksi));
     *nas->ksi = msg.ngKSI.naskeysetidentifier;
@@ -1446,7 +1476,7 @@ static void handle_fgmm_authentication_request(nr_ue_nas_t *nas, as_nas_info_t *
     /* If the ngKSI value received is already associated with one
     of the 5G security contexts stored in the UE, send failure message */
     LOG_E(NAS, "Invalid NAS Key Set Identifier: send Authentication Failure\n");
-    generateAuthenticationFailure(nas, initialNasMsg, ngKSI_already_in_use);
+    generateAuthenticationFailure(nas, initialNasMsg, ngKSI_already_in_use, NULL);
     return;
   }
   generateAuthenticationResp(nas, initialNasMsg, buffer->buf);
