@@ -131,4 +131,5 @@ void presec_ue_rrc_erase(presec_ue_rrc_t *p)
 {
   presec_cleanse(&p->keys, sizeof(p->keys));
   p->kpreas_valid = false;
+  p->rrcsetup_ext_seen_len = 0;
 }

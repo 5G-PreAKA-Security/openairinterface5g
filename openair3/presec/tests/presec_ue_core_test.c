@@ -283,6 +283,7 @@ int main(void)
     CHECK("hooks: NULL -> 0", presec_ue_test_hooks_parse(NULL, &bad) == 0 && !bad);
     CHECK("hooks: list", presec_ue_test_hooks_parse("th0_wrong_rnti,smc_reject", &bad)
                              == (PRESEC_TH_TH0_WRONG_RNTI | PRESEC_TH_SMC_REJECT) && !bad);
+    CHECK("hooks: rrcsetup_twice", presec_ue_test_hooks_parse("rrcsetup_twice", &bad) == PRESEC_TH_RRCSETUP_TWICE && !bad);
     CHECK("hooks: unknown name refused", presec_ue_test_hooks_parse("th0_wrong_rnti,typo", &bad) == 0 && bad);
   }
 

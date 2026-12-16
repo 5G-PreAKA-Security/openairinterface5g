@@ -57,6 +57,15 @@ typedef struct {
   uint32_t nas_count_dl;
 } ue_sa_security_key_t;
 
+/* presec: a DL message and the UE's reply, kept to answer a retransmission (PLAN §7.25) */
+#define PRESEC_NAS_DUP_MAX 1024
+typedef struct {
+  uint8_t dl[PRESEC_NAS_DUP_MAX];
+  uint32_t dl_len; /* 0 = none */
+  uint8_t ul[PRESEC_NAS_DUP_MAX];
+  uint32_t ul_len;
+} presec_nas_dup_t;
+
 typedef struct {
   /* 5GS Mobility Management States (5.1.3.2.1 of 3GPP TS 24.501) */
   fgs_mm_state_t fiveGMM_state;
@@ -86,7 +95,18 @@ typedef struct {
   presec_ue_nas_t presec;
   bool presec_measure; /* T8: PRESEC_TS lines (set by RRC) */
   unsigned presec_test_hooks; /* T9: PRESEC_TH_* (set by RRC), 0 in normal operation */
+  /* presec: the last Authentication Request, Security Mode Command and (plain) Registration Accept accepted in this
+   * registration, with the UE's reply, so a retransmission by the AMF (same bytes) is answered again instead of
+   * failing the presec state machine (PLAN §7.25) */
+  presec_nas_dup_t presec_dup_authreq, presec_dup_smc, presec_dup_regacc;
 } nr_ue_nas_t;
+
+static inline void presec_nas_dup_clear(nr_ue_nas_t *nas)
+{
+  nas->presec_dup_authreq.dl_len = nas->presec_dup_authreq.ul_len = 0;
+  nas->presec_dup_smc.dl_len = nas->presec_dup_smc.ul_len = 0;
+  nas->presec_dup_regacc.dl_len = nas->presec_dup_regacc.ul_len = 0;
+}
 
 nr_ue_nas_t *get_ue_nas_info(module_id_t module_id);
 void generateRegistrationRequest(as_nas_info_t *initialNasMsg, nr_ue_nas_t *nas, bool is_security_mode);

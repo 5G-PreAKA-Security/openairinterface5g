@@ -93,6 +93,7 @@ uint64_t presec_ue_rrc_id_from_bits(const uint8_t buf[5]);
 #define PRESEC_TH_CORRUPT_AUTHRESP_TAG (1u << 2) /* flip a bit of AuthTag_UE_2 */
 #define PRESEC_TH_AUTH_FAILURE (1u << 3) /* answer the AuthReq with Authentication Failure (MAC failure) */
 #define PRESEC_TH_SMC_REJECT (1u << 4) /* answer the SMC with Security Mode Reject */
+#define PRESEC_TH_RRCSETUP_TWICE (1u << 5) /* apply each received RRCSetup twice (a lower-layer duplicate) */
 /* comma-separated hook names -> bits; unknown names set *bad (fail closed: refuse to start) */
 unsigned presec_ue_test_hooks_parse(const char *list, const char **bad);
 

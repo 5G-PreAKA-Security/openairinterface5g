@@ -65,6 +65,11 @@ typedef struct presec_ue_rrc_s {
   bool kpreas_valid;  /* RRCSetup verified, KpreAS derived */
   bool as_active;     /* RRC SecurityModeComplete sent: tags stop, KpreAS erased */
   presec_ue_rrc_keys_t keys;
+  /* extension + C-RNTI of the RRCSetup that derived the current KpreAS: a byte-identical copy (lower-layer
+     duplicate, e.g. a Msg4 retransmission delivered twice on USRP) is ignored, not re-keyed */
+  uint8_t rrcsetup_ext_seen[PRESEC_RRC_TLV_MAX_LEN];
+  size_t rrcsetup_ext_seen_len;
+  uint16_t rrcsetup_rnti_seen;
 } presec_ue_rrc_t;
 
 /* Erase KpreAS and the connection keys; called on AS security activation and on going to IDLE. */

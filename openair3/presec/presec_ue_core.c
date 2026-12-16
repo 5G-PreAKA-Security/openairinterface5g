@@ -450,6 +450,7 @@ unsigned presec_ue_test_hooks_parse(const char *list, const char **bad)
       {"corrupt_authresp_tag", PRESEC_TH_CORRUPT_AUTHRESP_TAG},
       {"auth_failure", PRESEC_TH_AUTH_FAILURE},
       {"smc_reject", PRESEC_TH_SMC_REJECT},
+      {"rrcsetup_twice", PRESEC_TH_RRCSETUP_TWICE},
   };
   unsigned bits = 0;
   const char *p = list;

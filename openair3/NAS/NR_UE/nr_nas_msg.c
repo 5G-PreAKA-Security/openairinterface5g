@@ -1330,6 +1330,61 @@ static void presec_ts_nas(const nr_ue_nas_t *nas, const char *dir, const uint8_t
     LOG_A(NAS, "PRESEC_TS UE NAS_%s_%s %lu ue%ld %zu\n", presec_nas_msg_name(pdu, len), dir, presec_monotonic_ns(), nas->UE_id, len);
 }
 
+/* ---------------- presec: AMF retransmissions (PLAN §7.25) ----------------
+ * The AMF retransmits an Authentication Request or Security Mode Command (T3560) or a Registration Accept (T3550)
+ * when the UE's reply was lost. The presec stage has moved on by then, so the copy would fail the state machine.
+ * A copy that is byte-identical to the message the UE already accepted is answered again without a new presec
+ * step: the AuthResp (plain) as stored, the SMC Complete as the same plain M4 protected with a fresh UL NAS COUNT
+ * (the AMF rejects a reused COUNT), the Registration Complete newly generated. Anything else is checked as before. */
+static void presec_dup_store(presec_nas_dup_t *d, const uint8_t *dl, uint32_t dl_len, const uint8_t *ul, uint32_t ul_len)
+{
+  d->dl_len = d->ul_len = 0;
+  if (dl_len == 0 || dl_len > PRESEC_NAS_DUP_MAX || ul_len > PRESEC_NAS_DUP_MAX)
+    return; /* not kept: a retransmission is then handled as before */
+  memcpy(d->dl, dl, dl_len);
+  if (ul_len)
+    memcpy(d->ul, ul, ul_len);
+  d->dl_len = dl_len;
+  d->ul_len = ul_len;
+}
+
+static bool presec_dup_match(const presec_nas_dup_t *d, const uint8_t *dl, uint32_t dl_len)
+{
+  return d->dl_len > 0 && d->dl_len == dl_len && memcmp(d->dl, dl, dl_len) == 0;
+}
+
+/* protect a plain 5GMM message with the current UL NAS COUNT (as generateSecurityModeComplete does) */
+static void presec_protect_plain(nr_ue_nas_t *nas, as_nas_info_t *out, uint8_t sht, const uint8_t *plain, uint32_t len)
+{
+  out->length = 7 + len;
+  out->nas_data = malloc_or_fail(out->length);
+  out->nas_data[0] = FGS_MOBILITY_MANAGEMENT_MESSAGE;
+  out->nas_data[1] = sht;
+  memset(out->nas_data + 2, 0, 4);
+  out->nas_data[6] = nas->security.nas_count_ul & 0xff;
+  memcpy(out->nas_data + 7, plain, len);
+  nas_stream_cipher_t stream_cipher;
+  uint8_t buf[len];
+  stream_cipher.context = nas->security_container->ciphering_context;
+  AssertFatal(nas->security.nas_count_ul <= 0xffffff, "fatal: NAS COUNT UL too big (todo: fix that)\n");
+  stream_cipher.count = nas->security.nas_count_ul;
+  stream_cipher.bearer = 1;
+  stream_cipher.direction = 0;
+  stream_cipher.message = (unsigned char *)(out->nas_data + 7);
+  stream_cipher.blength = len << 3;
+  stream_compute_encrypt(nas->security_container->ciphering_algorithm, &stream_cipher, buf);
+  memcpy(out->nas_data + 7, buf, len);
+  uint8_t mac[NAS_INTEGRITY_SIZE];
+  stream_cipher.context = nas->security_container->integrity_context;
+  stream_cipher.count = nas->security.nas_count_ul++;
+  stream_cipher.bearer = 1;
+  stream_cipher.direction = 0;
+  stream_cipher.message = (unsigned char *)(out->nas_data + 6);
+  stream_cipher.blength = (out->length - 6) << 3;
+  stream_compute_integrity(nas->security_container->integrity_algorithm, &stream_cipher, mac);
+  memcpy(out->nas_data + 2, mac, NAS_INTEGRITY_SIZE);
+}
+
 /* ---------------- presec D10: pre-security rejects ---------------- */
 
 /* DL Registration / Authentication Reject without NAS security: verify Sig_Rej_DL / Tag_Rej_DL and
@@ -1405,6 +1460,14 @@ static void handle_fgmm_authentication_request(nr_ue_nas_t *nas, as_nas_info_t *
    * comes out of sequence is ignored without a response and without changing the presec state (as unprotected
    * rejects are, D10), so a forged / replayed AuthReq cannot block the genuine one (user decision 2026-12-04).
    * Only an internal failure after a valid signature (-2) fails the attempt. */
+  if (nas->presec.stage == PRESEC_UE_NAS_M2_SENT && presec_dup_match(&nas->presec_dup_authreq, buffer->buf, buffer->len)) {
+    const presec_nas_dup_t *d = &nas->presec_dup_authreq;
+    LOG_W(NAS, "PRESEC NAS_DUP Authentication Request retransmitted (identical): stored Authentication Response sent again\n");
+    initialNasMsg->nas_data = malloc_or_fail(d->ul_len);
+    memcpy(initialNasMsg->nas_data, d->ul, d->ul_len);
+    initialNasMsg->length = d->ul_len;
+    return;
+  }
   if (nas->presec.stage != PRESEC_UE_NAS_OFF) {
     presec_nas_authreq_t pa;
     const char *why = "";
@@ -1487,6 +1550,8 @@ static void handle_fgmm_authentication_request(nr_ue_nas_t *nas, as_nas_info_t *
     return;
   }
   generateAuthenticationResp(nas, initialNasMsg, buffer->buf);
+  if (nas->presec.stage == PRESEC_UE_NAS_M2_SENT && initialNasMsg->length > 0) /* PLAN §7.25 */
+    presec_dup_store(&nas->presec_dup_authreq, buffer->buf, buffer->len, initialNasMsg->nas_data, initialNasMsg->length);
 }
 
 /** @brief Handle authentication not accepted by the network
@@ -1583,6 +1648,13 @@ static void generateSecurityModeComplete(nr_ue_nas_t *nas, as_nas_info_t *initia
              != 0) {
     LOG_E(NAS, "PRESEC TH5_FAIL\n");
     presec_ue_nas_fail(&nas->presec);
+  }
+  if (nas->presec.stage == PRESEC_UE_NAS_M4 && nas->presec_dup_smc.dl_len > 0) { /* plain M4, PLAN §7.25 */
+    uint32_t m4_len = initialNasMsg->length - security_header_len;
+    if (m4_len <= PRESEC_NAS_DUP_MAX) {
+      memcpy(nas->presec_dup_smc.ul, initialNasMsg->nas_data + security_header_len, m4_len);
+      nas->presec_dup_smc.ul_len = m4_len;
+    }
   }
 
   /* ciphering */
@@ -1774,6 +1846,23 @@ static void handle_security_mode_command(nr_ue_nas_t *nas, as_nas_info_t *initia
     return;
   }
 
+  /* PLAN §7.25: a retransmitted SMC (identical, MAC checked above) gets the same plain SMC Complete again, protected
+   * with a fresh UL NAS COUNT; TH4 / TH5 are not computed again */
+  if (nas->presec.stage == PRESEC_UE_NAS_M4 && nas->presec_dup_smc.ul_len > 0
+      && presec_dup_match(&nas->presec_dup_smc, pdu, pdu_length)) {
+    LOG_W(NAS, "PRESEC NAS_DUP Security Mode Command retransmitted (identical): Security Mode Complete sent again (fresh NAS COUNT)\n");
+    const uint32_t count = nas->security.nas_count_ul;
+    presec_protect_plain(nas,
+                         initialNasMsg,
+                         INTEGRITY_PROTECTED_AND_CIPHERED_WITH_NEW_SECU_CTX,
+                         nas->presec_dup_smc.ul,
+                         nas->presec_dup_smc.ul_len);
+    /* the AMF derives KgNB from the UL NAS COUNT of the SMC Complete it accepts (TS 33.501 A.9), i.e. this one */
+    derive_kgnb(nas->security.kamf, count, nas->security.kgnb);
+    nas_itti_kgnb_refresh_req(nas->UE_id, nas->security.kgnb);
+    return;
+  }
+
   /* presec 4.13: TH4 over the plain SecurityModeCommand (integrity checked above, not ciphered) */
   if (nas->presec.stage != PRESEC_UE_NAS_OFF) {
     if (pdu_length <= 7 || presec_ue_nas_smc(&nas->presec, pdu + 7, pdu_length - 7) != 0) {
@@ -1782,6 +1871,7 @@ static void handle_security_mode_command(nr_ue_nas_t *nas, as_nas_info_t *initia
       presec_ue_nas_fail(&nas->presec);
       return;
     }
+    presec_dup_store(&nas->presec_dup_smc, pdu, pdu_length, NULL, 0);
   }
 
   nas_itti_kgnb_refresh_req(nas->UE_id, nas->security.kgnb);
@@ -2642,6 +2732,17 @@ static void process_guti(Guti5GSMobileIdentity_t *guti, nr_ue_nas_t *nas)
 
 static void handle_registration_accept(nr_ue_nas_t *nas, const uint8_t *pdu_buffer, uint32_t msg_length)
 {
+  /* PLAN §7.25: a retransmitted Registration Accept (integrity checked with a fresh DL NAS COUNT, same plain bytes)
+   * is answered with a new Registration Complete; TH6 / CK_NAS_0 are not computed again */
+  if (nas->presec.stage == PRESEC_UE_NAS_DONE && msg_length > 7
+      && presec_dup_match(&nas->presec_dup_regacc, pdu_buffer + 7, msg_length - 7)) {
+    LOG_W(NAS, "PRESEC NAS_DUP Registration Accept retransmitted (identical plain): Registration Complete sent again\n");
+    as_nas_info_t rc = {0};
+    generateRegistrationComplete(nas, &rc, NULL);
+    if (rc.length > 0)
+      send_nas_uplink_data_req(nas, &rc);
+    return;
+  }
   /* presec 4.13/4.14: TH6 over the plain (deciphered) RegistrationAccept, CK_NAS_0; fail closed (drop) */
   if (nas->presec.stage != PRESEC_UE_NAS_OFF) {
     if (msg_length <= 7 || pdu_buffer[1] != INTEGRITY_PROTECTED_AND_CIPHERED
@@ -2651,6 +2752,7 @@ static void handle_registration_accept(nr_ue_nas_t *nas, const uint8_t *pdu_buff
       return;
     }
     LOG_A(NAS, "PRESEC CK_NAS_0_FP %s\n", nas->presec.ck_fp);
+    presec_dup_store(&nas->presec_dup_regacc, pdu_buffer + 7, msg_length - 7, NULL, 0);
   }
 
   registration_accept_msg msg = {0};

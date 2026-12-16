@@ -505,6 +505,19 @@ static bool presec_rrcrelease_ok(NR_UE_RRC_INST_t *rrc, NR_DL_DCCH_Message_t *ms
   return false;
 }
 
+/* A byte-identical copy of the RRCSetup that derived the current KpreAS (same C-RNTI, before AS security).
+   Re-processing it would erase KpreAS and derive new connection keys that the gNB and AMF never see. */
+static bool presec_rrcsetup_duplicate(const NR_UE_RRC_INST_t *rrc, const NR_RRCSetup_t *rrcSetup)
+{
+  const presec_ue_rrc_t *p = &rrc->presec;
+  const NR_RRCSetup_IEs_t *ies = rrcSetup->criticalExtensions.choice.rrcSetup;
+  if (!p->kpreas_valid || p->as_active || p->rrcsetup_ext_seen_len == 0 || p->rrcsetup_rnti_seen != rrc->rnti
+      || !ies->lateNonCriticalExtension)
+    return false;
+  return ies->lateNonCriticalExtension->size == p->rrcsetup_ext_seen_len
+         && memcmp(ies->lateNonCriticalExtension->buf, p->rrcsetup_ext_seen, p->rrcsetup_ext_seen_len) == 0;
+}
+
 static bool presec_process_rrcsetup(NR_UE_RRC_INST_t *rrc, const NR_RRCSetup_t *rrcSetup)
 {
   presec_ue_rrc_t *p = &rrc->presec;
@@ -532,6 +545,13 @@ static bool presec_process_rrcsetup(NR_UE_RRC_INST_t *rrc, const NR_RRCSetup_t *
     return false;
   }
   p->kpreas_valid = true;
+  {
+    const OCTET_STRING_t *ext = ies->lateNonCriticalExtension; /* present: presec_ue_rrcsetup() checked it */
+    p->rrcsetup_ext_seen_len = ext && ext->size <= sizeof(p->rrcsetup_ext_seen) ? ext->size : 0;
+    if (p->rrcsetup_ext_seen_len)
+      memcpy(p->rrcsetup_ext_seen, ext->buf, p->rrcsetup_ext_seen_len);
+    p->rrcsetup_rnti_seen = rrc->rnti;
+  }
   if (presec_ue_test_hook(PRESEC_TH_TH0_WRONG_RNTI)) { /* T9: TH0 with a wrong RNTI -> M0 / TH1 differ from the gNB */
     presec_th0(&p->gnb->cell, (uint16_t)(rrc->rnti ^ 1), p->ue_rrc_id, p->keys.th0);
     RRCLOG_W("PRESEC TEST_HOOK th0_wrong_rnti: TH0 computed with RNTI 0x%04x\n", rrc->rnti ^ 1);
@@ -2488,6 +2508,7 @@ static void rrc_ue_generate_RRCSetupComplete(NR_UE_RRC_INST_t *rrc, const uint8_
     } else {
       presec_ue_nas_erase(&nas->presec);
     }
+    presec_nas_dup_clear(nas);
     if (rrc->pending_initial_nas.nas_data && rrc->pending_initial_nas.length > 0) {
       /* Deferred NAS PDU is placed in dedicatedNAS-Message (TS 38.331 §5.3.3.4). It is the initial NAS message that
        * starts CM-IDLE to CM-CONNECTED transition (TS 33.501 §6.8.1.2.1, TS 24.501). */
@@ -2611,6 +2632,11 @@ static void nr_rrc_rrcsetup_fallback(NR_UE_RRC_INST_t *rrc)
 
 static void nr_rrc_process_rrcsetup(NR_UE_RRC_INST_t *rrc, const NR_RRCSetup_t *rrcSetup)
 {
+  /* presec: a duplicate of the RRCSetup already applied keeps the connection keys (no second RRCSetupComplete) */
+  if (presec_ue_enabled() && presec_rrcsetup_duplicate(rrc, rrcSetup)) {
+    RRCLOG_W("PRESEC RRCSETUP_DUP ignored: identical RRCSetup already processed, KpreAS kept\n");
+    return;
+  }
   // if the RRCSetup is received in response to an RRCReestablishmentRequest
   // or RRCResumeRequest or RRCResumeRequest1
   if (rrc->ra_trigger == RRC_CONNECTION_REESTABLISHMENT || rrc->ra_trigger == RRC_RESUME_REQUEST)
@@ -2738,6 +2764,10 @@ static int8_t nr_rrc_ue_decode_ccch(NR_UE_RRC_INST_t *rrc, const NRRrcMacCcchDat
          RRCLOG_I("[RAPROC] Logical Channel DL-CCCH (SRB0), Received NR_RRCSetup\n");
          presec_ue_ts("RRC_SETUP_RX", rrc->ue_id, ind->sdu_size);
          nr_rrc_process_rrcsetup(rrc, dl_ccch_msg->message.choice.c1->choice.rrcSetup);
+         if (presec_ue_test_hook(PRESEC_TH_RRCSETUP_TWICE)) { /* T9: the same RRCSetup delivered again */
+           RRCLOG_W("PRESEC TEST_HOOK rrcsetup_twice: applying the RRCSetup again\n");
+           nr_rrc_process_rrcsetup(rrc, dl_ccch_msg->message.choice.c1->choice.rrcSetup);
+         }
          rval = 0;
          break;
 
