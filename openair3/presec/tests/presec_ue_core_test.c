@@ -287,6 +287,9 @@ int main(void)
     CHECK("hooks: unknown name refused", presec_ue_test_hooks_parse("th0_wrong_rnti,typo", &bad) == 0 && bad);
   }
 
+  CHECK("crypto warm-up runs every primitive", presec_ue_crypto_warmup() == 0);
+  CHECK("crypto warm-up repeatable", presec_ue_crypto_warmup() == 0);
+
   printf("%d/%d checks passed\n", checks - failures, checks);
   (void)why;
   return failures == 0 ? 0 : 1;

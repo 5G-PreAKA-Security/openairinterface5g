@@ -15,6 +15,7 @@
     {"enabled", "presec (V13) enabled\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
     {"measure", "presec T8: PRESEC_TS timing lines (independent of enabled)\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
     {"test_hook", "presec T9: negative-test hooks (comma list), never in normal operation\n", 0, .strptr=NULL, .defstrval="", TYPE_STRING, 0}, \
+    {"crypto_warmup", "presec: run every crypto primitive once at RRC task start\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
 }
 #define PRESEC_KEYSTORE_PARAMS_DESC { \
     {"pk_amf_sig", "AMF Ed25519 public key (hex)\n", 0, .strptr=NULL, .defstrval="", TYPE_STRING, 0}, \
@@ -32,11 +33,14 @@
 // clang-format on
 
 static presec_ue_config_t g_presec_ue_cfg;
+static __thread bool g_presec_ue_warming_up; /* warm-up ops are not part of an attach */
 
 /* T8: crypto primitive timing -> PRESEC_TS UE CRYPTO_<op> <now_ns> - <elapsed_ns> */
 static void presec_ue_crypto_ts(const char *name, uint64_t elapsed_ns, void *ctx)
 {
   (void)ctx;
+  if (g_presec_ue_warming_up)
+    return;
   LOG_A(NR_RRC, "PRESEC_TS UE CRYPTO_%s %lu - %lu\n", name, presec_monotonic_ns(), elapsed_ns);
 }
 
@@ -50,15 +54,17 @@ static pthread_once_t g_presec_ue_once = PTHREAD_ONCE_INIT;
 static void presec_ue_load(void)
 {
   paramdef_t params[] = PRESEC_UE_PARAMS_DESC;
-  int enabled = 0, measure = 0;
+  int enabled = 0, measure = 0, warmup = 0;
   char *hooks = NULL;
   const char *bad = NULL;
   params[0].iptr = &enabled;
   params[1].iptr = &measure;
   params[2].strptr = &hooks;
+  params[3].iptr = &warmup;
   memset(&g_presec_ue_cfg, 0, sizeof(g_presec_ue_cfg));
   config_get(config_get_if(), params, sizeofArray(params), "presec");
   g_presec_ue_cfg.measure = measure != 0;
+  g_presec_ue_cfg.crypto_warmup = warmup != 0;
   g_presec_ue_cfg.test_hooks = presec_ue_test_hooks_parse(hooks, &bad);
   AssertFatal(!bad, "PRESEC INIT FAIL: unknown presec.test_hook '%s'\n", bad);
   if (g_presec_ue_cfg.test_hooks)
@@ -118,13 +124,27 @@ static void presec_ue_load(void)
   }
   g_presec_ue_cfg.n_gnbs = gl.numelt;
   g_presec_ue_cfg.enabled = true;
-  LOG_A(NR_RRC, "PRESEC INIT OK enabled=1 gnbs=%d\n", g_presec_ue_cfg.n_gnbs);
+  LOG_A(NR_RRC, "PRESEC INIT OK enabled=1 gnbs=%d crypto_warmup=%d\n", g_presec_ue_cfg.n_gnbs, g_presec_ue_cfg.crypto_warmup);
 }
 
 const presec_ue_config_t *presec_ue_cfg(void)
 {
   pthread_once(&g_presec_ue_once, presec_ue_load);
   return &g_presec_ue_cfg;
+}
+
+void presec_ue_crypto_warmup_thread(const char *thread)
+{
+  const presec_ue_config_t *cfg = presec_ue_cfg();
+  if (!cfg->enabled || !cfg->crypto_warmup)
+    return;
+  g_presec_ue_warming_up = true;
+  uint64_t t0 = presec_monotonic_ns();
+  int rc = presec_ue_crypto_warmup();
+  uint64_t dt = presec_monotonic_ns() - t0;
+  g_presec_ue_warming_up = false;
+  AssertFatal(rc == 0, "PRESEC WARMUP FAIL thread=%s\n", thread);
+  LOG_A(NR_RRC, "PRESEC WARMUP done thread=%s %lu ns\n", thread, dt);
 }
 
 void presec_ue_rrc_erase(presec_ue_rrc_t *p)

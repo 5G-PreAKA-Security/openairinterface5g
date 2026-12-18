@@ -19,6 +19,7 @@ typedef struct presec_ue_config_s {
   bool enabled;
   bool measure; /* T8: PRESEC_TS lines, independent of enabled */
   unsigned test_hooks; /* T9: PRESEC_TH_* (presec_ue_core.h), 0 in normal operation */
+  bool crypto_warmup; /* run every primitive once at RRC task start (presec.crypto_warmup) */
   uint8_t pk_amf_sig[PRESEC_SIG_PK_LEN];
   int n_gnbs;
   presec_ue_gnb_entry_t gnbs[PRESEC_UE_MAX_GNBS];
@@ -42,6 +43,10 @@ static inline bool presec_ue_measure(void)
 {
   return presec_ue_cfg()->measure;
 }
+
+/* Crypto warm-up on the calling thread if presec.enabled and presec.crypto_warmup are set:
+ * moves OpenSSL's one-time set-up out of the first attach. Not logged as CRYPTO_ lines. */
+void presec_ue_crypto_warmup_thread(const char *thread);
 
 /* T8: PRESEC_TS UE <event> <monotonic_ns> ue<id> <bytes> (only with presec.measure = 1) */
 void presec_ue_ts(const char *event, long ue_id, size_t bytes);

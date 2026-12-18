@@ -186,6 +186,12 @@ int presec_ue_rrc_release_check(const presec_ue_gnb_entry_t *gnb,
                                 size_t ext_len,
                                 const char **why);
 
+/* Crypto warm-up: run every presec primitive once on throw-away keys (random,
+ * X25519 keygen / ECDH, Ed25519 sign / verify, hash, HKDF, HMAC), so the
+ * one-time OpenSSL set-up (algorithm fetch, per-thread DRBG) is not paid during
+ * the first attach. Call on each thread that later runs presec crypto. 0 = ok. */
+int presec_ue_crypto_warmup(void);
+
 /* erase all secrets and go to OFF (presec not used for this registration) */
 void presec_ue_nas_erase(presec_ue_nas_t *s);
 /* erase all secrets and go to FAILED (fail closed) */

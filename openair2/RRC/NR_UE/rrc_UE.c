@@ -3621,6 +3621,7 @@ static void nr_rrc_handle_meas_indication(NR_UE_RRC_INST_t *rrc, NRRrcMacMeasDat
 void *rrc_nrue_task(void *args_p)
 {
   UNUSED(args_p);
+  presec_ue_crypto_warmup_thread("rrc"); // presec: one-time OpenSSL set-up before any attach (off by default)
   itti_mark_task_ready(TASK_RRC_NRUE);
   while (1) {
     rrc_nrue(NULL);
