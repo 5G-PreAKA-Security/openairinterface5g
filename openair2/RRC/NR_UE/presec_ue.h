@@ -20,6 +20,7 @@ typedef struct presec_ue_config_s {
   bool measure; /* T8: PRESEC_TS lines, independent of enabled */
   unsigned test_hooks; /* T9: PRESEC_TH_* (presec_ue_core.h), 0 in normal operation */
   bool crypto_warmup; /* run every primitive once at RRC task start (presec.crypto_warmup) */
+  bool measure_cycles; /* A.6.1: cycles / instructions in the CRYPTO_ lines (presec.measure_cycles, with measure) */
   uint8_t pk_amf_sig[PRESEC_SIG_PK_LEN];
   int n_gnbs;
   presec_ue_gnb_entry_t gnbs[PRESEC_UE_MAX_GNBS];

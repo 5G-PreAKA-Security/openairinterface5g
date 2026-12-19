@@ -16,6 +16,7 @@
     {"measure", "presec T8: PRESEC_TS timing lines (independent of enabled)\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
     {"test_hook", "presec T9: negative-test hooks (comma list), never in normal operation\n", 0, .strptr=NULL, .defstrval="", TYPE_STRING, 0}, \
     {"crypto_warmup", "presec: run every crypto primitive once at RRC task start\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
+    {"measure_cycles", "presec: cycles / instructions per crypto primitive (A.6.1, with measure)\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
 }
 #define PRESEC_KEYSTORE_PARAMS_DESC { \
     {"pk_amf_sig", "AMF Ed25519 public key (hex)\n", 0, .strptr=NULL, .defstrval="", TYPE_STRING, 0}, \
@@ -44,6 +45,18 @@ static void presec_ue_crypto_ts(const char *name, uint64_t elapsed_ns, void *ctx
   LOG_A(NR_RRC, "PRESEC_TS UE CRYPTO_%s %lu - %lu\n", name, presec_monotonic_ns(), elapsed_ns);
 }
 
+/* A.6.1: ... <elapsed_ns> <cycles> <instructions> ("-" if the counters are unavailable) */
+static void presec_ue_crypto_ts_cycles(const char *name, uint64_t elapsed_ns, int64_t cycles, int64_t instr, void *ctx)
+{
+  (void)ctx;
+  if (g_presec_ue_warming_up)
+    return;
+  if (cycles < 0)
+    LOG_A(NR_RRC, "PRESEC_TS UE CRYPTO_%s %lu - %lu - -\n", name, presec_monotonic_ns(), elapsed_ns);
+  else
+    LOG_A(NR_RRC, "PRESEC_TS UE CRYPTO_%s %lu - %lu %ld %ld\n", name, presec_monotonic_ns(), elapsed_ns, cycles, instr);
+}
+
 void presec_ue_ts(const char *event, long ue_id, size_t bytes)
 {
   if (g_presec_ue_cfg.measure)
@@ -54,17 +67,19 @@ static pthread_once_t g_presec_ue_once = PTHREAD_ONCE_INIT;
 static void presec_ue_load(void)
 {
   paramdef_t params[] = PRESEC_UE_PARAMS_DESC;
-  int enabled = 0, measure = 0, warmup = 0;
+  int enabled = 0, measure = 0, warmup = 0, cycles = 0;
   char *hooks = NULL;
   const char *bad = NULL;
   params[0].iptr = &enabled;
   params[1].iptr = &measure;
   params[2].strptr = &hooks;
   params[3].iptr = &warmup;
+  params[4].iptr = &cycles;
   memset(&g_presec_ue_cfg, 0, sizeof(g_presec_ue_cfg));
   config_get(config_get_if(), params, sizeofArray(params), "presec");
   g_presec_ue_cfg.measure = measure != 0;
   g_presec_ue_cfg.crypto_warmup = warmup != 0;
+  g_presec_ue_cfg.measure_cycles = measure != 0 && cycles != 0;
   g_presec_ue_cfg.test_hooks = presec_ue_test_hooks_parse(hooks, &bad);
   AssertFatal(!bad, "PRESEC INIT FAIL: unknown presec.test_hook '%s'\n", bad);
   if (g_presec_ue_cfg.test_hooks)
@@ -72,6 +87,11 @@ static void presec_ue_load(void)
   if (g_presec_ue_cfg.measure) {
     presec_set_timing_cb(presec_ue_crypto_ts, NULL);
     LOG_A(NR_RRC, "PRESEC MEASURE on (PRESEC_TS lines)\n");
+  }
+  if (g_presec_ue_cfg.measure_cycles) {
+    /* the method of this thread; the RRC and NAS threads open their own counters at their first primitive */
+    presec_set_timing_ex_cb(presec_ue_crypto_ts_cycles, NULL);
+    LOG_A(NR_RRC, "PRESEC CYCLES on method=%s\n", presec_cycle_counting_method());
   }
   if (!enabled) {
     LOG_A(NR_RRC, "PRESEC INIT OK enabled=0\n");
