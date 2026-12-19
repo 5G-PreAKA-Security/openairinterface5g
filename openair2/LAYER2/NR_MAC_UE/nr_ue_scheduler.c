@@ -1448,6 +1448,10 @@ static void nr_update_sr(NR_UE_MAC_INST_t *mac, bool BSRsent)
   }
 }
 
+/* A.10 (presec.measure, set by RRC): log every increase of an SRB buffer with the TX frame.slot, i.e. the first
+ * air slot at which the data can raise an SR: PRESEC_TS UE UL_SRB_BUF <monotonic_ns> <frame>.<slot> <bytes> */
+bool nr_ue_mac_log_srb_buf = false;
+
 static void nr_update_rlc_buffers_status(NR_UE_MAC_INST_t *mac, frame_t frameP, slot_t slotP)
 {
   logical_chan_id_t ch[NR_MAX_NUM_LCID] = {0};
@@ -1467,6 +1471,12 @@ static void nr_update_rlc_buffers_status(NR_UE_MAC_INST_t *mac, frame_t frameP, 
     NR_LC_SCHEDULING_INFO *lc_sched_info = get_scheduling_info_from_lcid(mac, lcid);
     if (b > 0)
       LOG_D(NR_MAC, "[UE %d] LCID %d has %d bytes to transmit at sfn %d.%d\n", mac->ue_id, lcid, b, frameP, slotP);
+    if (nr_ue_mac_log_srb_buf && lcid >= 1 && lcid <= 3 && b > lc_sched_info->LCID_buffer_remain) {
+      struct timespec ts;
+      clock_gettime(CLOCK_MONOTONIC, &ts);
+      LOG_A(NR_MAC, "PRESEC_TS UE UL_SRB_BUF %lu %d.%d %u lcid%d\n",
+            (uint64_t)ts.tv_sec * 1000000000UL + ts.tv_nsec, frameP, slotP, b, lcid);
+    }
     lc_sched_info->LCID_buffer_remain = b;
   }
 }

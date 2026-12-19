@@ -9,6 +9,12 @@
 #include "common/config/config_userapi.h"
 #include "common/utils/LOG/log.h"
 #include "common/utils/assertions.h"
+#include "NR_BCCH-DL-SCH-Message.h"
+#include "NR_DL-CCCH-Message.h"
+#include "NR_DL-DCCH-Message.h"
+#include "NR_UL-CCCH-Message.h"
+#include "NR_UL-DCCH-Message.h"
+#include "uper_decoder.h"
 
 // clang-format off
 #define PRESEC_UE_PARAMS_DESC { \
@@ -17,6 +23,8 @@
     {"test_hook", "presec T9: negative-test hooks (comma list), never in normal operation\n", 0, .strptr=NULL, .defstrval="", TYPE_STRING, 0}, \
     {"crypto_warmup", "presec: run every crypto primitive once at RRC task start\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
     {"measure_cycles", "presec: cycles / instructions per crypto primitive (A.6.1, with measure)\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
+    {"test_delay_us", "presec A.10 E2: busy-wait (us) after RRCSetup / AuthReq verification, never in normal operation\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
+    {"log_pdus", "presec: PRESEC_PDU lines with the hex of every RRC / NAS message (independent of enabled)\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
 }
 #define PRESEC_KEYSTORE_PARAMS_DESC { \
     {"pk_amf_sig", "AMF Ed25519 public key (hex)\n", 0, .strptr=NULL, .defstrval="", TYPE_STRING, 0}, \
@@ -34,6 +42,17 @@
 // clang-format on
 
 static presec_ue_config_t g_presec_ue_cfg;
+extern bool nr_ue_mac_log_srb_buf; /* NR_MAC_UE/nr_ue_scheduler.c */
+
+void presec_ue_test_delay(const char *where, int delay_us)
+{
+  if (delay_us <= 0)
+    return;
+  const uint64_t t0 = presec_monotonic_ns(), end = t0 + (uint64_t)delay_us * 1000;
+  while (presec_monotonic_ns() < end)
+    ; /* busy-wait: the thread stays on the CPU like real processing */
+  LOG_W(NR_RRC, "PRESEC TEST_DELAY %s %d us (%lu ns)\n", where, delay_us, presec_monotonic_ns() - t0);
+}
 static __thread bool g_presec_ue_warming_up; /* warm-up ops are not part of an attach */
 
 /* T8: crypto primitive timing -> PRESEC_TS UE CRYPTO_<op> <now_ns> - <elapsed_ns> */
@@ -62,12 +81,82 @@ void presec_ue_ts(const char *event, long ue_id, size_t bytes)
   if (g_presec_ue_cfg.measure)
     LOG_A(NR_RRC, "PRESEC_TS UE %s %lu ue%ld %zu\n", event, presec_monotonic_ns(), ue_id, bytes);
 }
+void presec_ue_pdu(const char *layer, const char *dir, const char *msg, long ue_id, const uint8_t *pdu, size_t len)
+{
+  char hex[2 * PRESEC_PDU_CHUNK + 1];
+  if (!g_presec_ue_cfg.log_pdus || !pdu)
+    return;
+  const uint64_t ns = presec_monotonic_ns();
+  const size_t n = len ? (len + PRESEC_PDU_CHUNK - 1) / PRESEC_PDU_CHUNK : 1;
+  for (size_t k = 0; k < n; k++) {
+    const size_t off = k * PRESEC_PDU_CHUNK;
+    presec_hex(hex, sizeof(hex), pdu + off, len - off);
+    LOG_A(NR_RRC, "PRESEC_PDU UE %s %s %s %lu ue%ld %zu %zu/%zu %s\n", layer, dir, msg, ns, ue_id, len, k + 1, n, hex);
+  }
+}
+
+/* name of the c1 alternative: <outer>.message -> c1 -> element[present - 1] */
+static const char *presec_c1_name(const asn_TYPE_descriptor_t *msg_type, int c1_present)
+{
+  const asn_TYPE_descriptor_t *c1 = msg_type->elements[0].type;
+  if (c1_present < 1 || (unsigned)c1_present > c1->elements_count)
+    return "unknown";
+  return c1->elements[c1_present - 1].name;
+}
+
+#define PRESEC_RRC_NAME(T, MT, chan_name)                                                                 \
+  do {                                                                                                    \
+    T##_t *m = NULL;                                                                                        \
+    asn_dec_rval_t r = uper_decode(NULL, &asn_DEF_##T, (void **)&m, pdu, len, 0, 0);                      \
+    if (r.code == RC_OK && m->message.present == MT##_PR_c1 && m->message.choice.c1)                      \
+      snprintf(name, sizeof(name), "%s:%s", chan_name, presec_c1_name(&asn_DEF_##MT, m->message.choice.c1->present)); \
+    else                                                                                                  \
+      snprintf(name, sizeof(name), "%s:%s", chan_name, r.code == RC_OK ? "extension" : "undecodable");    \
+    ASN_STRUCT_FREE(asn_DEF_##T, m);                                                                      \
+  } while (0)
+
+void presec_ue_pdu_rrc(presec_rrc_chan_t chan, long ue_id, const uint8_t *pdu, size_t len)
+{
+  char name[96];
+  if (!g_presec_ue_cfg.log_pdus || !pdu)
+    return;
+  if (chan == PRESEC_RRC_BCCH_DL_SCH) { /* the UE reads SIB1 / SIs again and again: log each content once */
+    static uint8_t last[1024];
+    static size_t last_len;
+    if (len <= sizeof(last) && len == last_len && memcmp(last, pdu, len) == 0)
+      return;
+    if (len <= sizeof(last)) {
+      memcpy(last, pdu, len);
+      last_len = len;
+    }
+  }
+  switch (chan) {
+    case PRESEC_RRC_BCCH_DL_SCH:
+      PRESEC_RRC_NAME(NR_BCCH_DL_SCH_Message, NR_BCCH_DL_SCH_MessageType, "BCCH");
+      break;
+    case PRESEC_RRC_DL_CCCH:
+      PRESEC_RRC_NAME(NR_DL_CCCH_Message, NR_DL_CCCH_MessageType, "CCCH");
+      break;
+    case PRESEC_RRC_DL_DCCH:
+      PRESEC_RRC_NAME(NR_DL_DCCH_Message, NR_DL_DCCH_MessageType, "DCCH");
+      break;
+    case PRESEC_RRC_UL_CCCH:
+      PRESEC_RRC_NAME(NR_UL_CCCH_Message, NR_UL_CCCH_MessageType, "CCCH");
+      break;
+    default:
+      PRESEC_RRC_NAME(NR_UL_DCCH_Message, NR_UL_DCCH_MessageType, "DCCH");
+      break;
+  }
+  const bool ul = chan == PRESEC_RRC_UL_CCCH || chan == PRESEC_RRC_UL_DCCH;
+  presec_ue_pdu("RRC", ul ? "UL" : "DL", name, ue_id, pdu, len);
+}
+
 static pthread_once_t g_presec_ue_once = PTHREAD_ONCE_INIT;
 
 static void presec_ue_load(void)
 {
   paramdef_t params[] = PRESEC_UE_PARAMS_DESC;
-  int enabled = 0, measure = 0, warmup = 0, cycles = 0;
+  int enabled = 0, measure = 0, warmup = 0, cycles = 0, delay_us = 0, log_pdus = 0;
   char *hooks = NULL;
   const char *bad = NULL;
   params[0].iptr = &enabled;
@@ -75,11 +164,24 @@ static void presec_ue_load(void)
   params[2].strptr = &hooks;
   params[3].iptr = &warmup;
   params[4].iptr = &cycles;
+  params[5].iptr = &delay_us;
+  params[6].iptr = &log_pdus;
   memset(&g_presec_ue_cfg, 0, sizeof(g_presec_ue_cfg));
   config_get(config_get_if(), params, sizeofArray(params), "presec");
   g_presec_ue_cfg.measure = measure != 0;
   g_presec_ue_cfg.crypto_warmup = warmup != 0;
   g_presec_ue_cfg.measure_cycles = measure != 0 && cycles != 0;
+  AssertFatal(delay_us >= 0 && delay_us <= PRESEC_UE_MAX_TEST_DELAY_US,
+              "PRESEC INIT FAIL: presec.test_delay_us %d outside [0, %d]\n", delay_us, PRESEC_UE_MAX_TEST_DELAY_US);
+  g_presec_ue_cfg.test_delay_us = delay_us;
+  if (delay_us)
+    LOG_W(NR_RRC, "PRESEC TEST_DELAY active: %d us after RRCSetup / AuthReq verification (A.10 E2, never in normal operation)\n",
+          delay_us);
+  /* A.10: the MAC logs every increase of an SRB buffer with its TX frame.slot (PRESEC_TS UE UL_SRB_BUF) */
+  nr_ue_mac_log_srb_buf = g_presec_ue_cfg.measure;
+  g_presec_ue_cfg.log_pdus = log_pdus != 0;
+  if (g_presec_ue_cfg.log_pdus)
+    LOG_A(NR_RRC, "PRESEC LOG_PDUS on (PRESEC_PDU lines, RRC + NAS hex)\n");
   g_presec_ue_cfg.test_hooks = presec_ue_test_hooks_parse(hooks, &bad);
   AssertFatal(!bad, "PRESEC INIT FAIL: unknown presec.test_hook '%s'\n", bad);
   if (g_presec_ue_cfg.test_hooks)

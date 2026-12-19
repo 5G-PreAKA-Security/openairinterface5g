@@ -14,6 +14,7 @@
 #include "presec_ue_core.h"
 
 #define PRESEC_UE_MAX_GNBS 8
+#define PRESEC_UE_MAX_TEST_DELAY_US 100000 /* A.10 E2 delay knob: at most 100 ms */
 
 typedef struct presec_ue_config_s {
   bool enabled;
@@ -21,6 +22,8 @@ typedef struct presec_ue_config_s {
   unsigned test_hooks; /* T9: PRESEC_TH_* (presec_ue_core.h), 0 in normal operation */
   bool crypto_warmup; /* run every primitive once at RRC task start (presec.crypto_warmup) */
   bool measure_cycles; /* A.6.1: cycles / instructions in the CRYPTO_ lines (presec.measure_cycles, with measure) */
+  bool log_pdus; /* PRESEC_PDU lines: hex of every RRC / NAS message (presec.log_pdus), independent of enabled */
+  int test_delay_us; /* A.10 E2: busy-wait after RRCSetup / AuthReq verification (presec.test_delay_us), 0 normally */
   uint8_t pk_amf_sig[PRESEC_SIG_PK_LEN];
   int n_gnbs;
   presec_ue_gnb_entry_t gnbs[PRESEC_UE_MAX_GNBS];
@@ -48,6 +51,21 @@ static inline bool presec_ue_measure(void)
 /* Crypto warm-up on the calling thread if presec.enabled and presec.crypto_warmup are set:
  * moves OpenSSL's one-time set-up out of the first attach. Not logged as CRYPTO_ lines. */
 void presec_ue_crypto_warmup_thread(const char *thread);
+
+/* A.10 E2: busy-wait delay_us (> 0) and log "PRESEC TEST_DELAY <where> <us>"; no-op for 0 */
+void presec_ue_test_delay(const char *where, int delay_us);
+
+/* PDU logging (presec.log_pdus = 1, any mode):
+ *   PRESEC_PDU UE <RRC|NAS> <UL|DL> <message> <monotonic_ns> ue<id> <bytes> <k>/<n> <hex>
+ * longer PDUs are split into n lines of PRESEC_PDU_CHUNK bytes. */
+static inline bool presec_ue_log_pdus(void)
+{
+  return presec_ue_cfg()->log_pdus;
+}
+void presec_ue_pdu(const char *layer, const char *dir, const char *msg, long ue_id, const uint8_t *pdu, size_t len);
+/* RRC: the message name is taken from the PDU (decoded again, only with log_pdus) */
+typedef enum { PRESEC_RRC_BCCH_DL_SCH, PRESEC_RRC_DL_CCCH, PRESEC_RRC_DL_DCCH, PRESEC_RRC_UL_CCCH, PRESEC_RRC_UL_DCCH } presec_rrc_chan_t;
+void presec_ue_pdu_rrc(presec_rrc_chan_t chan, long ue_id, const uint8_t *pdu, size_t len);
 
 /* T8: PRESEC_TS UE <event> <monotonic_ns> ue<id> <bytes> (only with presec.measure = 1) */
 void presec_ue_ts(const char *event, long ue_id, size_t bytes);

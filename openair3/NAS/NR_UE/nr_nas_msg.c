@@ -1330,6 +1330,23 @@ static void presec_ts_nas(const nr_ue_nas_t *nas, const char *dir, const uint8_t
     LOG_A(NAS, "PRESEC_TS UE NAS_%s_%s %lu ue%ld %zu\n", presec_nas_msg_name(pdu, len), dir, presec_monotonic_ns(), nas->UE_id, len);
 }
 
+/* PDU logging: PRESEC_PDU UE NAS <UL|DL> <message> <monotonic_ns> ue<id> <bytes> <k>/<n> <hex>, the NAS PDU as
+ * sent / as received (before the NAS security check) */
+static void presec_pdu_nas(const nr_ue_nas_t *nas, const char *dir, const uint8_t *pdu, size_t len)
+{
+  char hex[2 * PRESEC_PDU_CHUNK + 1];
+  if (!nas->presec_log_pdus || !pdu)
+    return;
+  const uint64_t ns = presec_monotonic_ns();
+  const char *name = presec_nas_msg_name(pdu, len);
+  const size_t n = len ? (len + PRESEC_PDU_CHUNK - 1) / PRESEC_PDU_CHUNK : 1;
+  for (size_t k = 0; k < n; k++) {
+    const size_t off = k * PRESEC_PDU_CHUNK;
+    presec_hex(hex, sizeof(hex), pdu + off, len - off);
+    LOG_A(NAS, "PRESEC_PDU UE NAS %s %s %lu ue%ld %zu %zu/%zu %s\n", dir, name, ns, nas->UE_id, len, k + 1, n, hex);
+  }
+}
+
 /* ---------------- presec: AMF retransmissions (PLAN §7.25) ----------------
  * The AMF retransmits an Authentication Request or Security Mode Command (T3560) or a Registration Accept (T3550)
  * when the UE's reply was lost. The presec stage has moved on by then, so the copy would fail the state machine.
@@ -1490,6 +1507,12 @@ static void handle_fgmm_authentication_request(nr_ue_nas_t *nas, as_nas_info_t *
       return;
     }
     LOG_A(NAS, "PRESEC AUTHREQ_SIG OK (TH2, KpreNAS derived, sk_ue_eph_nas erased)\n");
+    if (nas->presec_test_delay_us > 0) { /* A.10 E2: busy-wait, the thread stays on the CPU like real processing */
+      const uint64_t t0 = presec_monotonic_ns(), end = t0 + (uint64_t)nas->presec_test_delay_us * 1000;
+      while (presec_monotonic_ns() < end)
+        ;
+      LOG_W(NAS, "PRESEC TEST_DELAY authreq %d us (%lu ns)\n", nas->presec_test_delay_us, presec_monotonic_ns() - t0);
+    }
     if (nas->presec_test_hooks & PRESEC_TH_AUTH_FAILURE) { /* T9: tagged Authentication Failure instead of the response */
       LOG_W(NAS, "PRESEC TEST_HOOK auth_failure: sending Authentication Failure (MAC failure)\n");
       generateAuthenticationFailure(nas, initialNasMsg, MAC_failure, NULL);
@@ -2155,6 +2178,7 @@ static void handle_pdu_session_accept(nr_ue_nas_t *nas, uint8_t *pdu_buffer, uin
 static void send_nas_uplink_data_req(nr_ue_nas_t *nas, const as_nas_info_t *initial_nas_msg)
 {
   presec_ts_nas(nas, "TX", initial_nas_msg->nas_data, initial_nas_msg->length); /* T8 */
+  presec_pdu_nas(nas, "UL", initial_nas_msg->nas_data, initial_nas_msg->length);
   MessageDef *msg = itti_alloc_new_message(TASK_NAS_NRUE, nas->UE_id, NAS_UPLINK_DATA_REQ);
   ul_info_transfer_req_t *req = &NAS_UPLINK_DATA_REQ(msg);
   req->UEid = nas->UE_id;
@@ -3068,6 +3092,7 @@ void *nas_nrue(void *args_p)
               NAS_CONN_ESTABLI_CNF(msg_p).nasMsg.length);
 
         byte_array_t ba = {.buf = NAS_CONN_ESTABLI_CNF(msg_p).nasMsg.nas_data, .len = NAS_CONN_ESTABLI_CNF(msg_p).nasMsg.length};
+        presec_pdu_nas(nas, "DL", ba.buf, ba.len); /* NAS from the RRCReconfiguration's dedicatedNAS-MessageList */
         security_state_t security_state = nas_security_rx_process(nas, ba);
         if (security_state > NAS_SECURITY_INTEGRITY_PASSED) {
           LOG_E(NAS, "NAS integrity failed, discard incoming message: security state is %s\n", security_state_info[security_state].text);
@@ -3147,6 +3172,7 @@ void *nas_nrue(void *args_p)
         uint8_t *pdu_buffer = NAS_DOWNLINK_DATA_IND(msg_p).nasMsg.nas_data;
         int pdu_length = NAS_DOWNLINK_DATA_IND(msg_p).nasMsg.length;
         byte_array_t buffer = {.buf = pdu_buffer, .len = pdu_length};
+        presec_pdu_nas(nas, "DL", pdu_buffer, pdu_length > 0 ? (size_t)pdu_length : 0);
         security_state_t security_state = nas_security_rx_process(nas, buffer);
         if (security_state > NAS_SECURITY_INTEGRITY_PASSED) {
           LOG_E(NAS, "NAS integrity failed, discard incoming message\n");

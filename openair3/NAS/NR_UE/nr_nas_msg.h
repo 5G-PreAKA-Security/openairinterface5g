@@ -94,7 +94,9 @@ typedef struct {
   /* presec (V13): NAS bootstrap state of the current registration (OFF = standard) */
   presec_ue_nas_t presec;
   bool presec_measure; /* T8: PRESEC_TS lines (set by RRC) */
+  bool presec_log_pdus; /* PRESEC_PDU lines with the NAS hex (set by RRC) */
   unsigned presec_test_hooks; /* T9: PRESEC_TH_* (set by RRC), 0 in normal operation */
+  int presec_test_delay_us; /* A.10 E2: busy-wait after AuthReq verification (set by RRC), 0 in normal operation */
   /* presec: the last Authentication Request, Security Mode Command and (plain) Registration Accept accepted in this
    * registration, with the UE's reply, so a retransmission by the AMF (same bytes) is answered again instead of
    * failing the presec state machine (PLAN §7.25) */

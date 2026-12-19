@@ -557,6 +557,7 @@ static bool presec_process_rrcsetup(NR_UE_RRC_INST_t *rrc, const NR_RRCSetup_t *
     RRCLOG_W("PRESEC TEST_HOOK th0_wrong_rnti: TH0 computed with RNTI 0x%04x\n", rrc->rnti ^ 1);
   }
   RRCLOG_A("PRESEC RRCSETUP_SIG OK ue_rrc_id=0x%lx (KpreAS, TH0 derived)\n", p->ue_rrc_id);
+  presec_ue_test_delay("rrcsetup", presec_ue_cfg()->test_delay_us); /* A.10 E2, 0 normally */
   return true;
 }
 
@@ -582,6 +583,7 @@ static void nr_rrc_ue_prepare_RRCSetupRequest(NR_UE_RRC_INST_t *rrc)
   rrc->presec.ue_rrc_id_valid = rrc->fiveG_S_TMSI == UINT64_MAX;
   rrc->presec.ue_rrc_id = presec_ue_rrc_id_from_bits(rv);
 
+  presec_ue_pdu_rrc(PRESEC_RRC_UL_CCCH, rrc->ue_id, buf, len > 0 ? (size_t)len : 0); /* log_pdus */
   nr_rlc_srb_recv_sdu(rrc->ue_id, 0, buf, len);
 }
 
@@ -2354,6 +2356,7 @@ static void nr_rrc_ue_prepare_RRCReestablishmentRequest(NR_UE_RRC_INST_t *rrc)
   uint16_t short_mac_i = ((uint16_t)mac[2] << 8) | mac[3];
 
   int buf_size = do_RRCReestablishmentRequest(buffer, rrc->reestablishment_cause, rrc->reestab_source_pci, rrc->reestab_source_crnti, short_mac_i);
+  presec_ue_pdu_rrc(PRESEC_RRC_UL_CCCH, rrc->ue_id, buffer, buf_size > 0 ? (size_t)buf_size : 0); /* log_pdus */
   nr_rlc_srb_recv_sdu(rrc->ue_id, 0, buffer, buf_size);
 }
 
@@ -2443,6 +2446,7 @@ static void nr_rrc_ue_decode_NR_BCCH_DL_SCH_Message(NR_UE_RRC_INST_t *rrc,
   if (Sdu_len == 0) // decoding failed in L2
     return;
 
+  presec_ue_pdu_rrc(PRESEC_RRC_BCCH_DL_SCH, rrc->ue_id, Sdu, Sdu_len); /* log_pdus (a repeated SI is not logged again) */
   NR_BCCH_DL_SCH_Message_t *bcch_message = NULL;
   asn_dec_rval_t dec_rval = uper_decode_complete(NULL,
                                                  &asn_DEF_NR_BCCH_DL_SCH_Message,
@@ -2496,7 +2500,9 @@ static void rrc_ue_generate_RRCSetupComplete(NR_UE_RRC_INST_t *rrc, const uint8_
      * is therefore carried here as the initial NAS message in RRCSetupComplete. */
     nr_ue_nas_t *nas = get_ue_nas_info(rrc->ue_id);
     nas->presec_measure = presec_ue_measure(); /* T8 */
+    nas->presec_log_pdus = presec_ue_log_pdus(); /* PRESEC_PDU lines */
     nas->presec_test_hooks = presec_ue_cfg()->test_hooks; /* T9 */
+    nas->presec_test_delay_us = presec_ue_cfg()->test_delay_us; /* A.10 E2 */
     /* presec 4.5: hand TH0 (and TAC, pk_AMF_sig) to NAS before M0 is built, so M0 is final before TH1 */
     if (presec_ue_enabled()) {
       if (!rrc->presec.kpreas_valid || (rrc->pending_initial_nas.nas_data && rrc->pending_initial_nas.length > 0)) {
@@ -2570,6 +2576,8 @@ static void rrc_ue_generate_RRCSetupComplete(NR_UE_RRC_INST_t *rrc, const uint8_
                                  presec_ext_len);
 
   presec_ue_ts("NAS_REGREQ_TX", rrc->ue_id, initialNasMsg.length); /* T8: M0 inside RRCSetupComplete */
+  presec_ue_pdu("NAS", "UL", presec_nas_msg_name(initialNasMsg.nas_data, initialNasMsg.length), rrc->ue_id,
+                initialNasMsg.nas_data, initialNasMsg.length); /* log_pdus */
   presec_ue_ts("RRC_SETUP_COMPLETE_TX", rrc->ue_id, size > 0 ? (size_t)size : 0);
 
   // Free dynamically allocated data (heap allocated in both SA and NSA)
@@ -2578,6 +2586,7 @@ static void rrc_ue_generate_RRCSetupComplete(NR_UE_RRC_INST_t *rrc, const uint8_
   RRCLOG_I("[RAPROC] Logical Channel UL-DCCH (SRB1), Generating RRCSetupComplete (bytes%d)\n", size);
   int srb_id = 1; // RRC setup complete on SRB1
   RRCLOG_D("PDCP_DATA_REQ/%d Bytes RRCSetupComplete ---> %d\n", size, srb_id);
+  presec_ue_pdu_rrc(PRESEC_RRC_UL_DCCH, rrc->ue_id, (const uint8_t *)buffer, (size_t)(size)); /* log_pdus */
   nr_pdcp_data_req_srb(rrc->ue_id, srb_id, 0, size, buffer, deliver_pdu_srb_rlc, NULL);
 }
 
@@ -2733,6 +2742,7 @@ static int8_t nr_rrc_ue_decode_ccch(NR_UE_RRC_INST_t *rrc, const NRRrcMacCcchDat
   int rval=0;
   RRCLOG_D("Decoding DL-CCCH message (%d bytes), State %d\n", ind->sdu_size, rrc->nrRrcState);
 
+  presec_ue_pdu_rrc(PRESEC_RRC_DL_CCCH, rrc->ue_id, ind->sdu, ind->sdu_size); /* log_pdus */
   dec_rval = uper_decode(NULL, &asn_DEF_NR_DL_CCCH_Message, (void **)&dl_ccch_msg, ind->sdu, ind->sdu_size, 0, 0);
 
   if (LOG_DEBUGFLAG(DEBUG_ASN1))
@@ -2912,6 +2922,7 @@ static void nr_rrc_ue_process_securityModeCommand(NR_UE_RRC_INST_t *rrc,
     }
 
     srb_id = 1; // SecurityModeFailure in SRB1
+    presec_ue_pdu_rrc(PRESEC_RRC_UL_DCCH, rrc->ue_id, (const uint8_t *)buffer, (size_t)((enc_rval.encoded + 7) / 8)); /* log_pdus */
     nr_pdcp_data_req_srb(rrc->ue_id, srb_id, 0, (enc_rval.encoded + 7) / 8, buffer, deliver_pdu_srb_rlc, NULL);
 
     return;
@@ -2946,6 +2957,7 @@ static void nr_rrc_ue_process_securityModeCommand(NR_UE_RRC_INST_t *rrc,
 
   rrc->as_security_activated = true;
   srb_id = 1; // SecurityModeComplete in SRB1
+  presec_ue_pdu_rrc(PRESEC_RRC_UL_DCCH, rrc->ue_id, (const uint8_t *)buffer, (size_t)((enc_rval.encoded + 7) / 8)); /* log_pdus */
   nr_pdcp_data_req_srb(rrc->ue_id, srb_id, 0, (enc_rval.encoded + 7) / 8, buffer, deliver_pdu_srb_rlc, NULL);
 
   /* presec 4.10: AS security active, PDCP integrity takes over from the KpreAS tags */
@@ -2975,6 +2987,7 @@ static void nr_rrc_ue_generate_RRCReconfigurationComplete(NR_UE_RRC_INST_t *rrc,
       "--->][PDCP][RB %02d]\n",
       size,
       srb_id);
+  presec_ue_pdu_rrc(PRESEC_RRC_UL_DCCH, rrc->ue_id, (const uint8_t *)buffer, (size_t)(size)); /* log_pdus */
   nr_pdcp_data_req_srb(rrc->ue_id, srb_id, 0, size, buffer, deliver_pdu_srb_rlc, NULL);
 }
 
@@ -2985,6 +2998,7 @@ static void nr_rrc_ue_generate_rrcReestablishmentComplete(const NR_UE_RRC_INST_t
   int size = do_RRCReestablishmentComplete(buffer, NR_RRC_BUF_SIZE, rrcReestablishment->rrc_TransactionIdentifier);
   RRCLOG_I("[RAPROC] Logical Channel UL-DCCH (SRB1), Generating RRCReestablishmentComplete (bytes %d)\n", size);
   int srb_id = 1; // RRC re-establishment complete on SRB1
+  presec_ue_pdu_rrc(PRESEC_RRC_UL_DCCH, rrc->ue_id, (const uint8_t *)buffer, (size_t)(size)); /* log_pdus */
   nr_pdcp_data_req_srb(rrc->ue_id, srb_id, 0, size, buffer, deliver_pdu_srb_rlc, NULL);
 }
 
@@ -3105,6 +3119,7 @@ static void nr_rrc_ue_process_ueCapabilityEnquiry(NR_UE_RRC_INST_t *rrc, NR_UECa
       }
       RRCLOG_I("UECapabilityInformation Encoded %zd bits (%zd bytes)\n", enc_rval.encoded, (enc_rval.encoded + 7) / 8);
       int srb_id = 1; // UECapabilityInformation on SRB1
+      presec_ue_pdu_rrc(PRESEC_RRC_UL_DCCH, rrc->ue_id, (const uint8_t *)buffer, (size_t)((enc_rval.encoded + 7) / 8)); /* log_pdus */
       nr_pdcp_data_req_srb(rrc->ue_id, srb_id, 0, (enc_rval.encoded + 7) / 8, buffer, deliver_pdu_srb_rlc, NULL);
     }
   }
@@ -3126,6 +3141,7 @@ static int nr_rrc_ue_decode_dcch(NR_UE_RRC_INST_t *rrc,
   }
 
   RRCLOG_D("Decoding DL-DCCH Message\n");
+  presec_ue_pdu_rrc(PRESEC_RRC_DL_DCCH, rrc->ue_id, Buffer, Buffer_size); /* log_pdus */
   asn_dec_rval_t dec_rval = uper_decode(NULL, &asn_DEF_NR_DL_DCCH_Message, (void **)&dl_dcch_msg, Buffer, Buffer_size, 0, 0);
 
   if ((dec_rval.code != RC_OK) && (dec_rval.consumed == 0)) {
@@ -3284,6 +3300,7 @@ static void nr_rrc_ue_send_ul_information_transfer_nas(NR_UE_RRC_INST_t *rrc, ui
       do_NR_ULInformationTransfer(&buffer, nas_length, nas_pdu, presec_ext_len ? presec_ext : NULL, presec_ext_len);
   const rb_id_t srb_id = rrc->Srb[2] == RB_ESTABLISHED ? 2 : 1;
   RRCLOG_D("PDCP_DATA_REQ ULInformationTransfer (NAS %u B) -> SRB%d encoded %d B\n", nas_length, (int)srb_id, enc_bytes);
+  presec_ue_pdu_rrc(PRESEC_RRC_UL_DCCH, rrc->ue_id, (const uint8_t *)buffer, (size_t)(enc_bytes)); /* log_pdus */
   nr_pdcp_data_req_srb(rrc->ue_id, srb_id, 0, enc_bytes, buffer, deliver_pdu_srb_rlc, NULL);
   free(buffer);
 }
@@ -4264,5 +4281,6 @@ void rrc_ue_generate_measurementReport(rrcPerNB_t *rrc, instance_t ue_id, int me
                                            sizeof(buffer));
 
   int srb_id = 1; // possibly TODO in SRB3 in some cases
+  presec_ue_pdu_rrc(PRESEC_RRC_UL_DCCH, ue_id, (const uint8_t *)buffer, (size_t)(size)); /* log_pdus */
   nr_pdcp_data_req_srb(ue_id, srb_id, 0, size, buffer, deliver_pdu_srb_rlc, NULL);
 }
