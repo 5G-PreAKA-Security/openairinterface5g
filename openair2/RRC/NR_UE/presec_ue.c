@@ -25,6 +25,7 @@
     {"measure_cycles", "presec: cycles / instructions per crypto primitive (A.6.1, with measure)\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
     {"test_delay_us", "presec A.10 E2: busy-wait (us) after RRCSetup / AuthReq verification, never in normal operation\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
     {"log_pdus", "presec: PRESEC_PDU lines with the hex of every RRC / NAS message (independent of enabled)\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
+    {"sib1_auth_only", "Part B SOTA comparison: verify the SIB1 signature only, standard RRC / NAS otherwise (excludes enabled)\n", 0, .iptr=NULL, .defintval=0, TYPE_INT, 0}, \
 }
 #define PRESEC_KEYSTORE_PARAMS_DESC { \
     {"pk_amf_sig", "AMF Ed25519 public key (hex)\n", 0, .strptr=NULL, .defstrval="", TYPE_STRING, 0}, \
@@ -165,7 +166,7 @@ static pthread_once_t g_presec_ue_once = PTHREAD_ONCE_INIT;
 static void presec_ue_load(void)
 {
   paramdef_t params[] = PRESEC_UE_PARAMS_DESC;
-  int enabled = 0, measure = 0, warmup = 0, cycles = 0, delay_us = 0, log_pdus = 0;
+  int enabled = 0, measure = 0, warmup = 0, cycles = 0, delay_us = 0, log_pdus = 0, sib1_only = 0;
   char *hooks = NULL;
   const char *bad = NULL;
   params[0].iptr = &enabled;
@@ -175,6 +176,7 @@ static void presec_ue_load(void)
   params[4].iptr = &cycles;
   params[5].iptr = &delay_us;
   params[6].iptr = &log_pdus;
+  params[7].iptr = &sib1_only;
   memset(&g_presec_ue_cfg, 0, sizeof(g_presec_ue_cfg));
   config_get(config_get_if(), params, sizeofArray(params), "presec");
   g_presec_ue_cfg.measure = measure != 0;
@@ -206,17 +208,21 @@ static void presec_ue_load(void)
     presec_set_timing_ex_cb(presec_ue_crypto_ts_cycles, NULL);
     LOG_A(NR_RRC, "PRESEC CYCLES on method=%s\n", presec_cycle_counting_method());
   }
-  if (!enabled) {
+  AssertFatal(!(enabled && sib1_only), "PRESEC INIT FAIL: presec.enabled and presec.sib1_auth_only exclude each other\n");
+  if (!enabled && !sib1_only) {
     LOG_A(NR_RRC, "PRESEC INIT OK enabled=0\n");
     return;
   }
 
-  char *pk_amf = NULL;
-  paramdef_t ks[] = PRESEC_KEYSTORE_PARAMS_DESC;
-  ks[0].strptr = &pk_amf;
-  int ret = config_get(config_get_if(), ks, sizeofArray(ks), "presec_keystore");
-  AssertFatal(ret >= 0 && pk_amf && presec_hex_decode(pk_amf, g_presec_ue_cfg.pk_amf_sig, PRESEC_SIG_PK_LEN) == 0,
-              "PRESEC INIT FAIL: presec enabled but presec_keystore.pk_amf_sig missing/invalid (@include the key store)\n");
+  int ret;
+  if (enabled) { /* SOTA mode needs only the gNB keys */
+    char *pk_amf = NULL;
+    paramdef_t ks[] = PRESEC_KEYSTORE_PARAMS_DESC;
+    ks[0].strptr = &pk_amf;
+    ret = config_get(config_get_if(), ks, sizeofArray(ks), "presec_keystore");
+    AssertFatal(ret >= 0 && pk_amf && presec_hex_decode(pk_amf, g_presec_ue_cfg.pk_amf_sig, PRESEC_SIG_PK_LEN) == 0,
+                "PRESEC INIT FAIL: presec enabled but presec_keystore.pk_amf_sig missing/invalid (@include the key store)\n");
+  }
 
   paramdef_t gp[] = PRESEC_KEYSTORE_GNB_PARAMS_DESC;
   const int ngp = sizeofArray(gp);
@@ -256,6 +262,13 @@ static void presec_ue_load(void)
           hex);
   }
   g_presec_ue_cfg.n_gnbs = gl.numelt;
+  g_presec_ue_cfg.sib1_auth = true;
+  if (sib1_only) {
+    /* Part B SOTA comparison (baseline + SIB1 authentication): only the SIB1 check runs, enabled stays false */
+    LOG_A(NR_RRC, "PRESEC INIT OK enabled=0 sib1_auth_only=1 gnbs=%d (SOTA: SIB1 signature only, RRC / NAS standard)\n",
+          g_presec_ue_cfg.n_gnbs);
+    return;
+  }
   g_presec_ue_cfg.enabled = true;
   LOG_A(NR_RRC, "PRESEC INIT OK enabled=1 gnbs=%d crypto_warmup=%d\n", g_presec_ue_cfg.n_gnbs, g_presec_ue_cfg.crypto_warmup);
 }

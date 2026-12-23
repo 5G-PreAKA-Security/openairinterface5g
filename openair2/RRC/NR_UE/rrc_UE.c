@@ -699,8 +699,8 @@ static void nr_rrc_process_sib1(NR_UE_RRC_INST_t *rrc, NR_UE_RRC_SI_INFO *SI_inf
   const NR_CellIdentity_t *ci = &sib1->cellAccessRelatedInfo.plmn_IdentityInfoList.list.array[0]->cellIdentity;
   rrc->cell_identity = BIT_STRING_to_uint64(ci);
 
-  /* presec 4.2: do not camp on a cell whose SIB1 signature does not verify (fail closed) */
-  if (presec_ue_enabled() && !presec_sib1_allows_camping(rrc, sib1, plmn_id)) {
+  /* presec 4.2: do not camp on a cell whose SIB1 signature does not verify (fail closed); also in the SOTA mode */
+  if (presec_ue_sib1_auth() && !presec_sib1_allows_camping(rrc, sib1, plmn_id)) {
     ASN_STRUCT_FREE(asn_DEF_NR_SIB1, sib1); // not handed to MAC
     return;
   }

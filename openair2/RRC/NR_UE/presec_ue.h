@@ -4,6 +4,8 @@
  * Config (UE .conf, default disabled):
  *   presec = { enabled = 1; };
  *   @include "/path/to/configs/presec_keys/ue_keystore.conf"   (section presec_keystore)
+ * Part B SOTA comparison (baseline + SIB1 authentication): presec = { sib1_auth_only = 1; }; with the same
+ * key store (only its gnbs list is used): the UE verifies Sig_sib before camping, everything else is standard.
  * The settings are read once on first use (thread-safe) and are read-only afterwards.
  */
 #ifndef PRESEC_UE_H
@@ -18,6 +20,7 @@
 
 typedef struct presec_ue_config_s {
   bool enabled;
+  bool sib1_auth; /* verify Sig_sib before camping: enabled, or presec.sib1_auth_only (Part B SOTA mode) */
   bool measure; /* T8: PRESEC_TS lines, independent of enabled */
   unsigned test_hooks; /* T9: PRESEC_TH_* (presec_ue_core.h), 0 in normal operation */
   bool crypto_warmup; /* run every primitive once at RRC task start (presec.crypto_warmup) */
@@ -36,6 +39,12 @@ const presec_ue_config_t *presec_ue_cfg(void);
 static inline bool presec_ue_enabled(void)
 {
   return presec_ue_cfg()->enabled;
+}
+
+/* SIB1 signature check on (presec, or the SOTA mode presec.sib1_auth_only) */
+static inline bool presec_ue_sib1_auth(void)
+{
+  return presec_ue_cfg()->sib1_auth;
 }
 
 static inline bool presec_ue_test_hook(unsigned bit)
