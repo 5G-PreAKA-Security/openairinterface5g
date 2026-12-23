@@ -99,9 +99,10 @@ size_t presec_ue_rrc_complete_ext(const presec_ue_rrc_keys_t *k,
   uint8_t th1[PRESEC_HASH_LEN], tag[PRESEC_TAG_LEN];
   presec_rrc_fields_t f;
 
-  if (presec_th_next(m0, m0_len, k->th0, th1) != 0
-      || presec_rrc_complete_tag(k->kpreas, rnti, ue_rrc_id, plmn, m0, m0_len, k->pk_ue_eph, k->nonce_ue, th1, tag)
-             != 0)
+  if (presec_th_next(m0, m0_len, k->th0, th1) != 0)
+    return 0;
+  presec_evidence_value("TH1_RRC", th1, PRESEC_HASH_LEN); /* evidence line (PDU-logging runs only) */
+  if (presec_rrc_complete_tag(k->kpreas, rnti, ue_rrc_id, plmn, m0, m0_len, k->pk_ue_eph, k->nonce_ue, th1, tag) != 0)
     return 0;
   memset(&f, 0, sizeof(f));
   f.pk = k->pk_ue_eph;
@@ -221,6 +222,7 @@ int presec_ue_nas_m0_sent(presec_ue_nas_t *s, const uint8_t *m0, size_t m0_len)
 {
   if (s->stage != PRESEC_UE_NAS_M0_KEYS || presec_th_next(m0, m0_len, s->th0, s->th) != 0)
     return -1;
+  presec_evidence_value("TH1", s->th, PRESEC_HASH_LEN);
   memcpy(s->th1, s->th, PRESEC_HASH_LEN);
   s->stage = PRESEC_UE_NAS_M0_SENT;
   return 0;
@@ -244,6 +246,7 @@ int presec_ue_nas_authreq(presec_ue_nas_t *s,
     *why = "crypto failure";
     return -1;
   }
+  presec_evidence_value("TH2", th2, PRESEC_HASH_LEN);
   if (presec_authreq_verify(s->pk_amf_sig, s->pk_ue, s->nonce_ue, pk_amf, nonce_amf, th2, sig) != 1) {
     *why = "Sig_AMF_NAS invalid";
     return -1;
@@ -267,8 +270,10 @@ int presec_ue_nas_authreq(presec_ue_nas_t *s,
 int presec_ue_nas_authresp(presec_ue_nas_t *s, const uint8_t *m2, size_t m2_len, uint8_t tag[PRESEC_TAG_LEN])
 {
   uint8_t th3[PRESEC_HASH_LEN];
-  if (s->stage != PRESEC_UE_NAS_AUTH_OK || presec_th_next(m2, m2_len, s->th, th3) != 0
-      || presec_authresp_tag(s->kprenas, th3, tag) != 0)
+  if (s->stage != PRESEC_UE_NAS_AUTH_OK || presec_th_next(m2, m2_len, s->th, th3) != 0)
+    return -1;
+  presec_evidence_value("TH3", th3, PRESEC_HASH_LEN);
+  if (presec_authresp_tag(s->kprenas, th3, tag) != 0)
     return -1;
   memcpy(s->th, th3, PRESEC_HASH_LEN);
   s->stage = PRESEC_UE_NAS_M2_SENT;
@@ -280,6 +285,8 @@ static int nas_next(presec_ue_nas_t *s, presec_ue_nas_stage_t expect, const uint
   uint8_t th[PRESEC_HASH_LEN];
   if (s->stage != expect || presec_th_next(m, m_len, s->th, th) != 0)
     return -1;
+  presec_evidence_value(expect == PRESEC_UE_NAS_M2_SENT ? "TH4" : expect == PRESEC_UE_NAS_M3 ? "TH5" : "TH6", th,
+                        PRESEC_HASH_LEN);
   memcpy(s->th, th, PRESEC_HASH_LEN);
   s->stage = (presec_ue_nas_stage_t)(expect + 1);
   return 0;

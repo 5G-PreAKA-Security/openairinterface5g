@@ -65,6 +65,15 @@ static void presec_ue_crypto_ts(const char *name, uint64_t elapsed_ns, void *ctx
 }
 
 /* A.6.1: ... <elapsed_ns> <cycles> <instructions> ("-" if the counters are unavailable) */
+/* evidence lines (presec.log_pdus only): derived values by name, see presec_crypto.h */
+static void presec_ue_evidence(const char *name, const char *kind, const char *hex, void *ctx)
+{
+  (void)ctx;
+  if (g_presec_ue_warming_up)
+    return;
+  LOG_A(NR_RRC, "PRESEC EVIDENCE %s %s %s\n", name, kind, hex);
+}
+
 static void presec_ue_crypto_ts_cycles(const char *name, uint64_t elapsed_ns, int64_t cycles, int64_t instr, void *ctx)
 {
   (void)ctx;
@@ -180,8 +189,10 @@ static void presec_ue_load(void)
   /* A.10: the MAC logs every increase of an SRB buffer with its TX frame.slot (PRESEC_TS UE UL_SRB_BUF) */
   nr_ue_mac_log_srb_buf = g_presec_ue_cfg.measure;
   g_presec_ue_cfg.log_pdus = log_pdus != 0;
-  if (g_presec_ue_cfg.log_pdus)
-    LOG_A(NR_RRC, "PRESEC LOG_PDUS on (PRESEC_PDU lines, RRC + NAS hex)\n");
+  if (g_presec_ue_cfg.log_pdus) {
+    presec_set_evidence_cb(presec_ue_evidence, NULL); /* PRESEC EVIDENCE lines: derived values / key fingerprints */
+    LOG_A(NR_RRC, "PRESEC LOG_PDUS on (PRESEC_PDU lines, RRC + NAS hex; PRESEC EVIDENCE lines)\n");
+  }
   g_presec_ue_cfg.test_hooks = presec_ue_test_hooks_parse(hooks, &bad);
   AssertFatal(!bad, "PRESEC INIT FAIL: unknown presec.test_hook '%s'\n", bad);
   if (g_presec_ue_cfg.test_hooks)
