@@ -265,8 +265,8 @@ static void presec_ue_load(void)
   g_presec_ue_cfg.sib1_auth = true;
   if (sib1_only) {
     /* Part B SOTA comparison (baseline + SIB1 authentication): only the SIB1 check runs, enabled stays false */
-    LOG_A(NR_RRC, "PRESEC INIT OK enabled=0 sib1_auth_only=1 gnbs=%d (SOTA: SIB1 signature only, RRC / NAS standard)\n",
-          g_presec_ue_cfg.n_gnbs);
+    LOG_A(NR_RRC, "PRESEC INIT OK enabled=0 sib1_auth_only=1 gnbs=%d crypto_warmup=%d (SOTA: SIB1 signature only, RRC / NAS standard)\n",
+          g_presec_ue_cfg.n_gnbs, g_presec_ue_cfg.crypto_warmup);
     return;
   }
   g_presec_ue_cfg.enabled = true;
@@ -282,7 +282,8 @@ const presec_ue_config_t *presec_ue_cfg(void)
 void presec_ue_crypto_warmup_thread(const char *thread)
 {
   const presec_ue_config_t *cfg = presec_ue_cfg();
-  if (!cfg->enabled || !cfg->crypto_warmup)
+  /* SOTA mode warms up too, so its SIB1 verify is not the process's first OpenSSL call (Part A three-way) */
+  if (!cfg->sib1_auth || !cfg->crypto_warmup)
     return;
   g_presec_ue_warming_up = true;
   uint64_t t0 = presec_monotonic_ns();
